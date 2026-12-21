@@ -101,7 +101,7 @@ public final class AtomicTransferEngine implements Listener {
             return;
         }
 
-        // Project coordinate 2.5 blocks FORWARD into destination shard so player never lands on the seam
+ 
         Location projected = to.clone();
         Vector direction = to.toVector().subtract(from.toVector()).normalize();
         if (Double.isNaN(direction.getX()) || direction.lengthSquared() < 0.001) {
@@ -164,7 +164,7 @@ public final class AtomicTransferEngine implements Listener {
                             vehicle.remove();
                         }
 
-                        // Wipe inventory on old shard before handoff to guarantee 0-dupe
+
                         player.getInventory().clear();
                         player.getEnderChest().clear();
                         player.updateInventory();
@@ -189,7 +189,6 @@ public final class AtomicTransferEngine implements Listener {
             targetWorld = Bukkit.getWorlds().getFirst();
         }
 
-        // Clamp securely inside this shard's borders
         double clampedX = snapshot.x();
         double clampedZ = snapshot.z();
         Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(targetWorld.getName());
@@ -238,7 +237,7 @@ public final class AtomicTransferEngine implements Listener {
                 snapshot.pitch()
         );
 
-        // Clamp inside shard bounds
+
         Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(world.getName());
         if (ownRegion.isPresent()) {
             GridManager.GridRegion r = ownRegion.get();
@@ -249,17 +248,16 @@ public final class AtomicTransferEngine implements Listener {
             else if (exactLoc.getZ() >= r.maxZ()) exactLoc.setZ(r.maxZ() - 3.0);
         }
 
-        // Apply inventory, health, potion effects
+
         plugin.getStateSerializer().applyImmediatePlayerState(player, snapshot);
 
-        // Immunity against seam boundary collision for 3.5 seconds
         postTransferGraceMs.put(uuid, System.currentTimeMillis() + 3500L);
 
-        // Folia Regional Scheduler: Load chunk at 25k coordinates and teleport player there (Fixes 0, 0 bug)
+
         final Location finalDest = exactLoc;
         Bukkit.getRegionScheduler().run(plugin, finalDest, regionTask -> {
             player.teleportAsync(finalDest).thenAccept(success -> {
-                // Respawn vehicle if present
+
                 if (snapshot.mountNbt() != null && !snapshot.mountNbt().isEmpty()) {
                     Entity mount = plugin.getStateSerializer().respawnMount(finalDest, snapshot);
                     if (mount != null && player.isOnline()) {
@@ -267,7 +265,6 @@ public final class AtomicTransferEngine implements Listener {
                     }
                 }
 
-                // Reapply physics on EntityScheduler
                 player.getScheduler().runDelayed(plugin, entityTask -> {
                     if (!player.isOnline()) return;
 
