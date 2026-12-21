@@ -10,6 +10,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.EnderCrystal;
@@ -37,6 +38,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -212,15 +214,33 @@ public final class SeamBoundaryEngine implements Listener {
         return !plugin.getGridManager().isShardHealthyAndOpen(neighborShardId);
     }
 
+    /**
+     * Resolves the target shard with robust fallback handling to prevent false offline flags.
+     */
     public boolean shouldBlockSeamCrossing(Player player, Location to) {
-        String targetShard = plugin.getGridManager().getRegionAt(to.getWorld().getName(), to.getX(), to.getZ())
-                .map(GridManager.GridRegion::shardId)
-                .orElse(null);
-
         if (isCombatTagged(player.getUniqueId())) {
             return true;
         }
-        return targetShard == null || !plugin.getGridManager().isShardHealthyAndOpen(targetShard);
+
+        String worldName = to.getWorld() != null ? to.getWorld().getName() : "world";
+        String targetShard = plugin.getGridManager().getRegionAt(worldName, to.getX(), to.getZ())
+                .map(GridManager.GridRegion::shardId)
+                .orElse(null);
+
+        // Failsafe: if point math was exactly on the line, use the seam probe's neighbor
+        if (targetShard == null) {
+            GridManager.SeamProbe probe = plugin.getGridManager().probeNearestSeam(to);
+            if (probe.nearSeam()) {
+                targetShard = probe.neighborShardId();
+            }
+        }
+
+        // If target is still null or equals this shard, do not block (it's internal)
+        if (targetShard == null || targetShard.equalsIgnoreCase(plugin.getShardId())) {
+            return false;
+        }
+
+        return !plugin.getGridManager().isShardHealthyAndOpen(targetShard);
     }
 
     public void applyRedWallPushback(Player player, Location safeFrom) {
