@@ -178,24 +178,9 @@ public final class AtomicTransferEngine implements Listener {
     public void onPlayerSpawnLocation(PlayerSpawnLocationEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
-        String transferKey = TRANSFER_KEY_PREFIX + uuid;
 
-        String rawPayload = null;
-        try {
-            rawPayload = plugin.getRedisSync().getdel(transferKey);
-        } catch (Exception ex) {
-            plugin.getLogger().log(Level.SEVERE, "Failed Redis GETDEL for " + player.getName(), ex);
-        }
-
-        if (rawPayload == null || rawPayload.isEmpty()) {
-            return;
-        }
-
-        final PlayerStateSerializer.TransferSnapshot snapshot;
-        try {
-            snapshot = plugin.getStateSerializer().deserializeCompressedBase64(rawPayload);
-        } catch (Exception ex) {
-            plugin.getLogger().log(Level.SEVERE, "Corrupted transfer payload for " + player.getName(), ex);
+        final PlayerStateSerializer.TransferSnapshot snapshot = consumeTransferSnapshot(player.getName(), uuid);
+        if (snapshot == null) {
             return;
         }
 
@@ -235,8 +220,9 @@ public final class AtomicTransferEngine implements Listener {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
 
-        PlayerStateSerializer.TransferSnapshot snapshot = pendingArrivalSnapshots.remove(uuid);
+        final PlayerStateSerializer.TransferSnapshot snapshot = resolveArrivalSnapshot(player, uuid);
         if (snapshot == null) {
+            warnIfOutsideOwnRegion(player);
             return;
         }
 
@@ -298,6 +284,64 @@ public final class AtomicTransferEngine implements Listener {
                 }, null, 1L);
             });
         });
+    }
+
+    /**
+     * Snapshot saved by the spawn-location event, or (if that event never fired, which happens on newer
+     * Paper/Folia builds) read straight from Redis now so the player still lands at the right coordinates.
+     */
+    private PlayerStateSerializer.TransferSnapshot resolveArrivalSnapshot(Player player, UUID uuid) {
+        PlayerStateSerializer.TransferSnapshot pending = pendingArrivalSnapshots.remove(uuid);
+        if (pending != null) {
+            return pending;
+        }
+        return consumeTransferSnapshot(player.getName(), uuid);
+    }
+
+    /** Reads and deletes the handoff snapshot from Redis. Also works on Redis older than 6.2 (no GETDEL). */
+    private PlayerStateSerializer.TransferSnapshot consumeTransferSnapshot(String playerName, UUID uuid) {
+        String transferKey = TRANSFER_KEY_PREFIX + uuid;
+        String rawPayload;
+        try {
+            try {
+                rawPayload = plugin.getRedisSync().getdel(transferKey);
+            } catch (Exception getdelUnsupported) {
+                // Redis < 6.2 has no GETDEL: fall back to GET + DEL
+                rawPayload = plugin.getRedisSync().get(transferKey);
+                if (rawPayload != null) {
+                    plugin.getRedisSync().del(transferKey);
+                }
+            }
+        } catch (Exception ex) {
+            plugin.getLogger().log(Level.SEVERE, "Failed to read the transfer snapshot for " + playerName, ex);
+            return null;
+        }
+
+        if (rawPayload == null || rawPayload.isEmpty()) {
+            return null;
+        }
+
+        try {
+            return plugin.getStateSerializer().deserializeCompressedBase64(rawPayload);
+        } catch (Exception ex) {
+            plugin.getLogger().log(Level.SEVERE, "Corrupted transfer payload for " + playerName, ex);
+            return null;
+        }
+    }
+
+    /** Helps find this bug in the console: a player joined here but is standing in another shard's area. */
+    private void warnIfOutsideOwnRegion(Player player) {
+        Location loc = player.getLocation();
+        if (loc.getWorld() == null) {
+            return;
+        }
+        Optional<GridManager.GridRegion> own = plugin.getGridManager().getOwnRegion(loc.getWorld().getName());
+        if (own.isPresent() && !own.get().contains(loc.getX(), loc.getZ())) {
+            plugin.getLogger().warning(String.format(Locale.ROOT,
+                    "%s joined %s at X=%.1f Z=%.1f which is outside this shard's area, but no transfer snapshot was found in Redis. "
+                            + "They will be sent back to the shard that owns those coordinates.",
+                    player.getName(), plugin.getShardId(), loc.getX(), loc.getZ()));
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
