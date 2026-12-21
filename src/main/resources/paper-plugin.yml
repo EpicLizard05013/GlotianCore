@@ -4,8 +4,8 @@ main: dev.glotian.core.GlotianCorePlugin
 api-version: '1.21.4'
 folia-supported: true
 authors:
-  - GlotianArchitect
-description: Enterprise-grade Folia 1.21.4+ and Velocity spatial world-sharding cluster core
+  - EpicLizard05013
+description: Enterprise-grade Folia 1.21.4+ and Velocity spatial world-sharding cluster core, GPL-3
 
 dependencies:
   server:
