@@ -36,7 +36,7 @@
     </repositories>
 
     <dependencies>
-        <!-- Paper / Folia 1.21.4 API -->
+
         <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
@@ -44,14 +44,14 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- Lettuce Redis Client (Async + Pub/Sub) -->
+
         <dependency>
             <groupId>io.lettuce</groupId>
             <artifactId>lettuce-core</artifactId>
             <version>6.5.0.RELEASE</version>
         </dependency>
 
-        <!-- PacketEvents Spigot -->
+
         <dependency>
             <groupId>com.github.retrooper</groupId>
             <artifactId>packetevents-spigot</artifactId>
@@ -59,7 +59,7 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- VaultAPI -->
+
         <dependency>
             <groupId>com.github.MilkBowl</groupId>
             <artifactId>VaultAPI</artifactId>
@@ -73,7 +73,7 @@
             </exclusions>
         </dependency>
 
-        <!-- Gson (provided by Paper 1.21.4 runtime) -->
+
         <dependency>
             <groupId>com.google.code.gson</groupId>
             <artifactId>gson</artifactId>
