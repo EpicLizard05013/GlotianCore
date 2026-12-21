@@ -46,9 +46,6 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
             return;
         }
 
-        // ---------------------------------------------------------------------
-        // 1. Intercept Client-Side Digging Packets (Zero Breaking / Chipping)
-        // ---------------------------------------------------------------------
         if (event.getPacketType() == PacketType.Play.Client.PLAYER_DIGGING) {
             WrapperPlayClientPlayerDigging dig = new WrapperPlayClientPlayerDigging(event);
             DiggingAction action = dig.getAction();
@@ -59,24 +56,22 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
 
                 Vector3i pos = dig.getBlockPosition();
                 if (isOutsideOwnShard(player.getWorld(), pos.getX(), pos.getZ())) {
-                    // Drop packet at network level so Folia never sees digging
+  
                     event.setCancelled(true);
 
-                    // Acknowledge sequence to silence client prediction
+
                     WrapperPlayServerAcknowledgeBlockChanges ack =
                             new WrapperPlayServerAcknowledgeBlockChanges(dig.getSequence());
                     PacketEvents.getAPI().getPlayerManager().sendPacket(player, ack);
 
-                    // Resend exact block state to cancel break animation immediately
+
                     resyncBlockToClient(player, pos);
                 }
             }
             return;
         }
 
-        // ---------------------------------------------------------------------
-        // 2. Intercept Client-Side Placement / Use Item Packets
-        // ---------------------------------------------------------------------
+
         if (event.getPacketType() == PacketType.Play.Client.PLAYER_BLOCK_PLACEMENT) {
             WrapperPlayClientPlayerBlockPlacement place = new WrapperPlayClientPlayerBlockPlacement(event);
             Vector3i pos = place.getBlockPosition();
