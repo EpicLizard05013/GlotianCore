@@ -60,7 +60,7 @@ import java.util.logging.Level;
 public final class PacketEventsGhostMirror implements Listener {
 
     public record GhostPacket(
-            String action, // "SPAWN", "MOVE", "EQUIP", "METADATA", "SWING", "REMOVE"
+            String action,
             String sourceShard,
             String uuid,
             String username,
@@ -110,7 +110,7 @@ public final class PacketEventsGhostMirror implements Listener {
     private final ConcurrentHashMap<UUID, LocalPlayerCache> localCaches = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, ScheduledTask> localPlayerPollTasks = new ConcurrentHashMap<>();
 
-    // High performance: set of players who are currently near any border seam
+    
     private final Set<UUID> activeBorderViewers = ConcurrentHashMap.newKeySet();
 
     private double ghostRange;
@@ -130,7 +130,7 @@ public final class PacketEventsGhostMirror implements Listener {
             attachPlayerSampler(online);
         }
 
-        // Cleanup stale ghosts every 250ms
+        
         this.cleanupTask = Bukkit.getAsyncScheduler().runAtFixedRate(
                 plugin,
                 task -> expireStaleGhosts(),
@@ -253,7 +253,7 @@ public final class PacketEventsGhostMirror implements Listener {
         LocalPlayerCache cache = new LocalPlayerCache();
         localCaches.put(uuid, cache);
 
-        // Runs on the player's EntityScheduler every tick (20 Hz)
+    
         ScheduledTask task = player.getScheduler().runAtFixedRate(plugin, scheduled -> {
             if (!player.isOnline()) {
                 return;
@@ -271,7 +271,7 @@ public final class PacketEventsGhostMirror implements Listener {
 
             boolean wasActive = activeBorderViewers.add(uuid);
 
-            // Compute metadata flags
+            
             byte flags = 0;
             if (player.isSneaking()) flags |= 0x02;
             if (player.isSprinting()) flags |= 0x08;
@@ -294,7 +294,7 @@ public final class PacketEventsGhostMirror implements Listener {
             };
             int currentEquipHash = Arrays.hashCode(equipArr);
 
-            // If entering border for the first time, publish full SPAWN packet
+            
             if (!wasActive) {
                 String texVal = null;
                 String texSig = null;
@@ -337,7 +337,7 @@ public final class PacketEventsGhostMirror implements Listener {
                 return;
             }
 
-            // Delta 1: Equipment changes (only sent when items swap)
+            
             if (currentEquipHash != cache.lastEquipHash) {
                 cache.lastEquipHash = currentEquipHash;
                 String equipBase64 = Base64.getEncoder().encodeToString(ItemStack.serializeItemsAsBytes(equipArr));
@@ -357,7 +357,7 @@ public final class PacketEventsGhostMirror implements Listener {
                 plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(equipPkt));
             }
 
-            // Delta 2: Metadata / Pose changes (only sent when states toggle)
+            
             if (flags != cache.lastFlags || pose.ordinal() != cache.lastPoseOrdinal) {
                 cache.lastFlags = flags;
                 cache.lastPoseOrdinal = pose.ordinal();
@@ -378,7 +378,7 @@ public final class PacketEventsGhostMirror implements Listener {
                 plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(metaPkt));
             }
 
-            // Delta 3: Position / Rotation (lightweight numbers only)
+            
             if (loc.getX() != cache.lastX || loc.getY() != cache.lastY || loc.getZ() != cache.lastZ
                     || loc.getYaw() != cache.lastYaw || loc.getPitch() != cache.lastPitch) {
 
@@ -446,7 +446,7 @@ public final class PacketEventsGhostMirror implements Listener {
             return;
         }
 
-        // If the real player is already local on this server, destroy ghost clone immediately
+        
         if (Bukkit.getPlayer(entityUuid) != null) {
             RemoteGhost existing = remoteGhosts.remove(entityUuid);
             if (existing != null) {
@@ -472,7 +472,7 @@ public final class PacketEventsGhostMirror implements Listener {
             return existing;
         });
 
-        // Fast broadcast only to players who are actively near the border
+        
         dispatchToBorderViewers(ghost, incoming);
     }
 
