@@ -6,6 +6,7 @@ import dev.glotian.core.ghost.PacketEventsGhostMirror;
 import dev.glotian.core.grid.GridManager;
 import dev.glotian.core.mirror.BorderBlockMirror;
 import dev.glotian.core.seam.SeamBoundaryEngine;
+import dev.glotian.core.seam.SeamPacketInterceptor;
 import dev.glotian.core.social.ClusterSocialAndCommands;
 import dev.glotian.core.transfer.AtomicTransferEngine;
 import dev.glotian.core.transfer.PlayerStateSerializer;
@@ -64,6 +65,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
     private GridManager gridManager;
     private PlayerStateSerializer stateSerializer;
     private SeamBoundaryEngine seamBoundaryEngine;
+    private SeamPacketInterceptor seamPacketInterceptor;
     private AtomicTransferEngine atomicTransferEngine;
     private BorderBlockMirror borderBlockMirror;
     private PacketEventsGhostMirror packetEventsGhostMirror;
@@ -77,7 +79,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
         getServer().getMessenger().registerOutgoingPluginChannel(this, CHANNEL_BUNGEECORD);
 
         if (!initRedis()) {
-            getLogger().severe("Failed to establish Redis connection! Disabling GlotianCore to prevent data corruption.");
+            getLogger().severe("Failed to establish Redis connection! Disabling GlotianCore.");
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
@@ -87,6 +89,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
         this.gridManager = new GridManager(this);
         this.stateSerializer = new PlayerStateSerializer(this);
         this.seamBoundaryEngine = new SeamBoundaryEngine(this);
+        this.seamPacketInterceptor = new SeamPacketInterceptor(this);
         this.atomicTransferEngine = new AtomicTransferEngine(this);
         this.borderBlockMirror = new BorderBlockMirror(this);
         this.packetEventsGhostMirror = new PacketEventsGhostMirror(this);
@@ -94,6 +97,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
 
         this.gridManager.start();
         this.seamBoundaryEngine.start();
+        this.seamPacketInterceptor.register();
         this.atomicTransferEngine.start();
         this.borderBlockMirror.start();
         this.packetEventsGhostMirror.start();
@@ -101,11 +105,14 @@ public final class GlotianCorePlugin extends JavaPlugin {
 
         subscribePubSubChannels();
 
-        getLogger().info("GlotianCore enabled on shard '" + shardId + "' with Folia regionalized scheduling.");
+        getLogger().info("GlotianCore enabled on shard '" + shardId + "' with Folia packet interception.");
     }
 
     @Override
     public void onDisable() {
+        if (seamPacketInterceptor != null) {
+            seamPacketInterceptor.unregister();
+        }
         if (clusterSocialAndCommands != null) {
             clusterSocialAndCommands.shutdown();
         }
@@ -232,7 +239,6 @@ public final class GlotianCorePlugin extends JavaPlugin {
                 getLogger().severe("=================================================================");
                 getLogger().severe("SEED MISMATCH DETECTED IN WORLD '" + world.getName() + "'!");
                 getLogger().severe("Expected seed: " + expectedSeed + " | Actual seed: " + world.getSeed());
-                getLogger().severe("Cross-seam chunk terrain & block mirroring WILL corrupt if seeds differ!");
                 getLogger().severe("=================================================================");
             }
         }
@@ -315,6 +321,10 @@ public final class GlotianCorePlugin extends JavaPlugin {
 
     public SeamBoundaryEngine getSeamBoundaryEngine() {
         return seamBoundaryEngine;
+    }
+
+    public SeamPacketInterceptor getSeamPacketInterceptor() {
+        return seamPacketInterceptor;
     }
 
     public AtomicTransferEngine getAtomicTransferEngine() {
