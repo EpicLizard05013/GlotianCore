@@ -17,9 +17,6 @@ permissions:
   glotian.admin:
     description: Full administrative access to GlotianCore cluster commands
     default: op
-  glotian.shards.gui:
-    description: Access to /shard and /shards cluster GUI
-    default: true
   glotian.debug:
     description: Toggle live Glotian spatial debug HUD
     default: op
