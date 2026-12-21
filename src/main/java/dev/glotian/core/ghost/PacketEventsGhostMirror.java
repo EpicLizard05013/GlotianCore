@@ -44,6 +44,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
@@ -58,8 +59,8 @@ import java.util.logging.Level;
 
 public final class PacketEventsGhostMirror implements Listener {
 
-    public record GhostPlayerState(
-            String type, // "PLAYER_STATE", "PLAYER_REMOVE", "PLAYER_SWING", "PROJ_STATE", "PROJ_REMOVE"
+    public record GhostPacket(
+            String action, // "SPAWN", "MOVE", "EQUIP", "METADATA", "SWING", "REMOVE"
             String sourceShard,
             String uuid,
             String username,
@@ -72,30 +73,33 @@ public final class PacketEventsGhostMirror implements Listener {
             float yaw,
             float pitch,
             float headYaw,
-            boolean sneaking,
-            boolean sprinting,
-            boolean swimming,
-            boolean gliding,
+            byte metaFlags,
+            int poseOrdinal,
             String equipmentBase64,
             String entityKind,
             long timestampMs
     ) {
     }
 
-    public record NearGhostInfo(String username, String shardId, double distance) {
+    private static final class LocalPlayerCache {
+        double lastX, lastY, lastZ;
+        float lastYaw, lastPitch, lastHeadYaw;
+        byte lastFlags;
+        int lastPoseOrdinal;
+        int lastEquipHash;
     }
 
     private static final class RemoteGhost {
         final UUID uuid;
         final int syntheticEntityId;
-        volatile GhostPlayerState state;
+        volatile GhostPacket lastState;
         volatile long lastUpdateMs;
         final Set<UUID> spawnedForViewers = ConcurrentHashMap.newKeySet();
 
-        RemoteGhost(UUID uuid, int syntheticEntityId, GhostPlayerState state) {
+        RemoteGhost(UUID uuid, int syntheticEntityId, GhostPacket lastState) {
             this.uuid = uuid;
             this.syntheticEntityId = syntheticEntityId;
-            this.state = state;
+            this.lastState = lastState;
             this.lastUpdateMs = System.currentTimeMillis();
         }
     }
@@ -103,18 +107,20 @@ public final class PacketEventsGhostMirror implements Listener {
     private final GlotianCorePlugin plugin;
     private final AtomicInteger entityIdCounter = new AtomicInteger(1_900_000_000);
     private final ConcurrentHashMap<UUID, RemoteGhost> remoteGhosts = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, GhostPlayerState> localSnapshots = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, GhostPlayerState> localProjectileSnapshots = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, LocalPlayerCache> localCaches = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, ScheduledTask> localPlayerPollTasks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, Boolean> activeInSeamZone = new ConcurrentHashMap<>();
+
+    // High performance: set of players who are currently near any border seam
+    private final Set<UUID> activeBorderViewers = ConcurrentHashMap.newKeySet();
 
     private double ghostRange;
-    private ScheduledTask broadcastTask;
+    private double ghostRangeSq;
     private ScheduledTask cleanupTask;
 
     public PacketEventsGhostMirror(GlotianCorePlugin plugin) {
         this.plugin = plugin;
         this.ghostRange = plugin.getConfig().getDouble("seam.ghost-mirror-range-blocks", 128.0);
+        this.ghostRangeSq = this.ghostRange * this.ghostRange;
     }
 
     public void start() {
@@ -124,16 +130,7 @@ public final class PacketEventsGhostMirror implements Listener {
             attachPlayerSampler(online);
         }
 
-        // 20 Hz async Pub/Sub broadcast loop (50ms)
-        this.broadcastTask = Bukkit.getAsyncScheduler().runAtFixedRate(
-                plugin,
-                task -> broadcast20HzSnapshots(),
-                50L,
-                50L,
-                TimeUnit.MILLISECONDS
-        );
-
-        // Stale ghost cleanup every 250ms
+        // Cleanup stale ghosts every 250ms
         this.cleanupTask = Bukkit.getAsyncScheduler().runAtFixedRate(
                 plugin,
                 task -> expireStaleGhosts(),
@@ -144,8 +141,9 @@ public final class PacketEventsGhostMirror implements Listener {
     }
 
     public void shutdown() {
-        if (broadcastTask != null) broadcastTask.cancel();
-        if (cleanupTask != null) cleanupTask.cancel();
+        if (cleanupTask != null) {
+            cleanupTask.cancel();
+        }
 
         for (ScheduledTask t : localPlayerPollTasks.values()) {
             t.cancel();
@@ -156,9 +154,8 @@ public final class PacketEventsGhostMirror implements Listener {
             destroyGhostForAllViewers(ghost);
         }
         remoteGhosts.clear();
-        localSnapshots.clear();
-        localProjectileSnapshots.clear();
-        activeInSeamZone.clear();
+        localCaches.clear();
+        activeBorderViewers.clear();
     }
 
     @EventHandler
@@ -173,9 +170,9 @@ public final class PacketEventsGhostMirror implements Listener {
         if (task != null) {
             task.cancel();
         }
-        localSnapshots.remove(uuid);
-        if (Boolean.TRUE.equals(activeInSeamZone.remove(uuid))) {
-            publishRemovePacket("PLAYER_REMOVE", uuid);
+        localCaches.remove(uuid);
+        if (activeBorderViewers.remove(uuid)) {
+            publishRemovePacket("PLAYER", uuid);
         }
         for (RemoteGhost ghost : remoteGhosts.values()) {
             ghost.spawnedForViewers.remove(uuid);
@@ -188,19 +185,19 @@ public final class PacketEventsGhostMirror implements Listener {
             return;
         }
         Player player = event.getPlayer();
-        if (!Boolean.TRUE.equals(activeInSeamZone.get(player.getUniqueId()))) {
+        if (!activeBorderViewers.contains(player.getUniqueId())) {
             return;
         }
-        GhostPlayerState swing = new GhostPlayerState(
-                "PLAYER_SWING",
+
+        GhostPacket swing = new GhostPacket(
+                "SWING",
                 plugin.getShardId(),
                 player.getUniqueId().toString(),
                 player.getName(),
                 null, null,
                 player.getWorld().getName(),
                 0, 0, 0, 0, 0, 0,
-                false, false, false, false,
-                null, null,
+                (byte) 0, 0, null, "PLAYER",
                 System.currentTimeMillis()
         );
         plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(swing));
@@ -217,22 +214,20 @@ public final class PacketEventsGhostMirror implements Listener {
         UUID projUuid = proj.getUniqueId();
         proj.getScheduler().runAtFixedRate(plugin, task -> {
             if (!proj.isValid() || proj.isDead() || proj.isOnGround()) {
-                localProjectileSnapshots.remove(projUuid);
-                publishRemovePacket("PROJ_REMOVE", projUuid);
+                publishRemovePacket("PROJECTILE", projUuid);
                 task.cancel();
                 return;
             }
             Location loc = proj.getLocation();
             GridManager.SeamProbe p = plugin.getGridManager().probeNearestSeam(loc);
             if (!p.nearSeam() || p.distanceToSeam() > ghostRange) {
-                localProjectileSnapshots.remove(projUuid);
-                publishRemovePacket("PROJ_REMOVE", projUuid);
+                publishRemovePacket("PROJECTILE", projUuid);
                 task.cancel();
                 return;
             }
 
-            localProjectileSnapshots.put(projUuid, new GhostPlayerState(
-                    "PROJ_STATE",
+            GhostPacket move = new GhostPacket(
+                    "MOVE",
                     plugin.getShardId(),
                     projUuid.toString(),
                     "",
@@ -240,15 +235,12 @@ public final class PacketEventsGhostMirror implements Listener {
                     loc.getWorld().getName(),
                     loc.getX(), loc.getY(), loc.getZ(),
                     loc.getYaw(), loc.getPitch(), loc.getYaw(),
-                    false, false, false, false,
-                    null,
+                    (byte) 0, 0, null,
                     proj.getType().name(),
                     System.currentTimeMillis()
-            ));
-        }, () -> {
-            localProjectileSnapshots.remove(projUuid);
-            publishRemovePacket("PROJ_REMOVE", projUuid);
-        }, 1L, 1L);
+            );
+            plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(move));
+        }, () -> publishRemovePacket("PROJECTILE", projUuid), 1L, 1L);
     }
 
     private void attachPlayerSampler(Player player) {
@@ -258,6 +250,10 @@ public final class PacketEventsGhostMirror implements Listener {
             existing.cancel();
         }
 
+        LocalPlayerCache cache = new LocalPlayerCache();
+        localCaches.put(uuid, cache);
+
+        // Runs on the player's EntityScheduler every tick (20 Hz)
         ScheduledTask task = player.getScheduler().runAtFixedRate(plugin, scheduled -> {
             if (!player.isOnline()) {
                 return;
@@ -267,24 +263,25 @@ public final class PacketEventsGhostMirror implements Listener {
             GridManager.SeamProbe probe = plugin.getGridManager().probeNearestSeam(loc);
 
             if (!probe.nearSeam() || probe.distanceToSeam() > ghostRange) {
-                localSnapshots.remove(uuid);
-                if (Boolean.TRUE.equals(activeInSeamZone.put(uuid, false))) {
-                    publishRemovePacket("PLAYER_REMOVE", uuid);
+                if (activeBorderViewers.remove(uuid)) {
+                    publishRemovePacket("PLAYER", uuid);
                 }
                 return;
             }
 
-            activeInSeamZone.put(uuid, true);
+            boolean wasActive = activeBorderViewers.add(uuid);
 
-            String texVal = null;
-            String texSig = null;
-            for (ProfileProperty prop : player.getPlayerProfile().getProperties()) {
-                if ("textures".equals(prop.getName())) {
-                    texVal = prop.getValue();
-                    texSig = prop.getSignature();
-                    break;
-                }
-            }
+            // Compute metadata flags
+            byte flags = 0;
+            if (player.isSneaking()) flags |= 0x02;
+            if (player.isSprinting()) flags |= 0x08;
+            if (player.isSwimming()) flags |= 0x10;
+            if (player.isGliding()) flags |= (byte) 0x80;
+
+            EntityPose pose = EntityPose.STANDING;
+            if (player.isGliding()) pose = EntityPose.FALL_FLYING;
+            else if (player.isSwimming()) pose = EntityPose.SWIMMING;
+            else if (player.isSneaking()) pose = EntityPose.CROUCHING;
 
             PlayerInventory inv = player.getInventory();
             ItemStack[] equipArr = new ItemStack[]{
@@ -295,30 +292,118 @@ public final class PacketEventsGhostMirror implements Listener {
                     inv.getLeggings(),
                     inv.getBoots()
             };
-            String equipBase64 = Base64.getEncoder().encodeToString(ItemStack.serializeItemsAsBytes(equipArr));
+            int currentEquipHash = Arrays.hashCode(equipArr);
 
-            localSnapshots.put(uuid, new GhostPlayerState(
-                    "PLAYER_STATE",
-                    plugin.getShardId(),
-                    uuid.toString(),
-                    player.getName(),
-                    texVal,
-                    texSig,
-                    loc.getWorld().getName(),
-                    loc.getX(),
-                    loc.getY(),
-                    loc.getZ(),
-                    loc.getYaw(),
-                    loc.getPitch(),
-                    loc.getYaw(),
-                    player.isSneaking(),
-                    player.isSprinting(),
-                    player.isSwimming(),
-                    player.isGliding(),
-                    equipBase64,
-                    "PLAYER",
-                    System.currentTimeMillis()
-            ));
+            // If entering border for the first time, publish full SPAWN packet
+            if (!wasActive) {
+                String texVal = null;
+                String texSig = null;
+                for (ProfileProperty prop : player.getPlayerProfile().getProperties()) {
+                    if ("textures".equals(prop.getName())) {
+                        texVal = prop.getValue();
+                        texSig = prop.getSignature();
+                        break;
+                    }
+                }
+
+                String equipBase64 = Base64.getEncoder().encodeToString(ItemStack.serializeItemsAsBytes(equipArr));
+                GhostPacket spawn = new GhostPacket(
+                        "SPAWN",
+                        plugin.getShardId(),
+                        uuid.toString(),
+                        player.getName(),
+                        texVal,
+                        texSig,
+                        loc.getWorld().getName(),
+                        loc.getX(), loc.getY(), loc.getZ(),
+                        loc.getYaw(), loc.getPitch(), loc.getYaw(),
+                        flags,
+                        pose.ordinal(),
+                        equipBase64,
+                        "PLAYER",
+                        System.currentTimeMillis()
+                );
+                plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(spawn));
+
+                cache.lastX = loc.getX();
+                cache.lastY = loc.getY();
+                cache.lastZ = loc.getZ();
+                cache.lastYaw = loc.getYaw();
+                cache.lastPitch = loc.getPitch();
+                cache.lastHeadYaw = loc.getYaw();
+                cache.lastFlags = flags;
+                cache.lastPoseOrdinal = pose.ordinal();
+                cache.lastEquipHash = currentEquipHash;
+                return;
+            }
+
+            // Delta 1: Equipment changes (only sent when items swap)
+            if (currentEquipHash != cache.lastEquipHash) {
+                cache.lastEquipHash = currentEquipHash;
+                String equipBase64 = Base64.getEncoder().encodeToString(ItemStack.serializeItemsAsBytes(equipArr));
+                GhostPacket equipPkt = new GhostPacket(
+                        "EQUIP",
+                        plugin.getShardId(),
+                        uuid.toString(),
+                        player.getName(),
+                        null, null,
+                        loc.getWorld().getName(),
+                        0, 0, 0, 0, 0, 0,
+                        (byte) 0, 0,
+                        equipBase64,
+                        "PLAYER",
+                        System.currentTimeMillis()
+                );
+                plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(equipPkt));
+            }
+
+            // Delta 2: Metadata / Pose changes (only sent when states toggle)
+            if (flags != cache.lastFlags || pose.ordinal() != cache.lastPoseOrdinal) {
+                cache.lastFlags = flags;
+                cache.lastPoseOrdinal = pose.ordinal();
+                GhostPacket metaPkt = new GhostPacket(
+                        "METADATA",
+                        plugin.getShardId(),
+                        uuid.toString(),
+                        player.getName(),
+                        null, null,
+                        loc.getWorld().getName(),
+                        0, 0, 0, 0, 0, 0,
+                        flags,
+                        pose.ordinal(),
+                        null,
+                        "PLAYER",
+                        System.currentTimeMillis()
+                );
+                plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(metaPkt));
+            }
+
+            // Delta 3: Position / Rotation (lightweight numbers only)
+            if (loc.getX() != cache.lastX || loc.getY() != cache.lastY || loc.getZ() != cache.lastZ
+                    || loc.getYaw() != cache.lastYaw || loc.getPitch() != cache.lastPitch) {
+
+                cache.lastX = loc.getX();
+                cache.lastY = loc.getY();
+                cache.lastZ = loc.getZ();
+                cache.lastYaw = loc.getYaw();
+                cache.lastPitch = loc.getPitch();
+                cache.lastHeadYaw = loc.getYaw();
+
+                GhostPacket move = new GhostPacket(
+                        "MOVE",
+                        plugin.getShardId(),
+                        uuid.toString(),
+                        player.getName(),
+                        null, null,
+                        loc.getWorld().getName(),
+                        loc.getX(), loc.getY(), loc.getZ(),
+                        loc.getYaw(), loc.getPitch(), loc.getYaw(),
+                        (byte) 0, 0, null,
+                        "PLAYER",
+                        System.currentTimeMillis()
+                );
+                plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(move));
+            }
         }, null, 1L, 1L);
 
         if (task != null) {
@@ -326,41 +411,31 @@ public final class PacketEventsGhostMirror implements Listener {
         }
     }
 
-    private void broadcast20HzSnapshots() {
-        for (GhostPlayerState state : localSnapshots.values()) {
-            plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(state));
-        }
-        for (GhostPlayerState proj : localProjectileSnapshots.values()) {
-            plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(proj));
-        }
-    }
-
-    private void publishRemovePacket(String type, UUID uuid) {
-        GhostPlayerState remove = new GhostPlayerState(
-                type,
+    private void publishRemovePacket(String entityKind, UUID uuid) {
+        GhostPacket remove = new GhostPacket(
+                "REMOVE",
                 plugin.getShardId(),
                 uuid.toString(),
                 "",
                 null, null,
                 "",
                 0, 0, 0, 0, 0, 0,
-                false, false, false, false,
-                null, null,
+                (byte) 0, 0, null,
+                entityKind,
                 System.currentTimeMillis()
         );
         plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(remove));
     }
 
     public void handleIncomingGhostPacket(String json) {
-        final GhostPlayerState incoming;
+        final GhostPacket incoming;
         try {
-            incoming = plugin.getGson().fromJson(json, GhostPlayerState.class);
+            incoming = plugin.getGson().fromJson(json, GhostPacket.class);
         } catch (Exception ex) {
-            plugin.getLogger().log(Level.WARNING, "Invalid ghost packet JSON", ex);
             return;
         }
 
-        if (incoming == null || plugin.getShardId().equals(incoming.sourceShard())) {
+        if (incoming == null || plugin.getShardId().equalsIgnoreCase(incoming.sourceShard())) {
             return;
         }
 
@@ -371,82 +446,92 @@ public final class PacketEventsGhostMirror implements Listener {
             return;
         }
 
-        switch (incoming.type()) {
-            case "PLAYER_REMOVE", "PROJ_REMOVE" -> {
-                RemoteGhost removed = remoteGhosts.remove(entityUuid);
-                if (removed != null) {
-                    destroyGhostForAllViewers(removed);
-                }
+        // If the real player is already local on this server, destroy ghost clone immediately
+        if (Bukkit.getPlayer(entityUuid) != null) {
+            RemoteGhost existing = remoteGhosts.remove(entityUuid);
+            if (existing != null) {
+                destroyGhostForAllViewers(existing);
             }
-            case "PLAYER_SWING" -> {
-                RemoteGhost ghost = remoteGhosts.get(entityUuid);
-                if (ghost != null) {
-                    WrapperPlayServerEntityAnimation swingPacket = new WrapperPlayServerEntityAnimation(
-                            ghost.syntheticEntityId,
-                            WrapperPlayServerEntityAnimation.EntityAnimationType.SWING_MAIN_ARM
-                    );
-                    sendToGhostViewers(ghost, swingPacket);
-                }
-            }
-            case "PLAYER_STATE", "PROJ_STATE" -> {
-                RemoteGhost ghost = remoteGhosts.compute(entityUuid, (k, existing) -> {
-                    if (existing == null) {
-                        return new RemoteGhost(entityUuid, entityIdCounter.incrementAndGet(), incoming);
-                    }
-                    existing.state = incoming;
-                    existing.lastUpdateMs = System.currentTimeMillis();
-                    return existing;
-                });
-                syncGhostToEligibleViewers(ghost, incoming);
-            }
-            default -> {
-            }
+            return;
         }
+
+        if ("REMOVE".equals(incoming.action())) {
+            RemoteGhost removed = remoteGhosts.remove(entityUuid);
+            if (removed != null) {
+                destroyGhostForAllViewers(removed);
+            }
+            return;
+        }
+
+        RemoteGhost ghost = remoteGhosts.compute(entityUuid, (k, existing) -> {
+            if (existing == null) {
+                return new RemoteGhost(entityUuid, entityIdCounter.incrementAndGet(), incoming);
+            }
+            existing.lastState = incoming;
+            existing.lastUpdateMs = System.currentTimeMillis();
+            return existing;
+        });
+
+        // Fast broadcast only to players who are actively near the border
+        dispatchToBorderViewers(ghost, incoming);
     }
 
-    private void syncGhostToEligibleViewers(RemoteGhost ghost, GhostPlayerState s) {
-        World targetWorld = Bukkit.getWorld(s.worldName());
-        if (targetWorld == null) {
-            return;
-        }
+    private void dispatchToBorderViewers(RemoteGhost ghost, GhostPacket p) {
+        var pm = PacketEvents.getAPI().getPlayerManager();
 
-        // If the real player is already local on this shard, destroy any ghost copy immediately
-        if ("PLAYER_STATE".equals(s.type()) && Bukkit.getPlayer(ghost.uuid) != null) {
-            remoteGhosts.remove(ghost.uuid);
-            destroyGhostForAllViewers(ghost);
-            return;
-        }
-
-        for (Player viewer : Bukkit.getOnlinePlayers()) {
-            if (viewer.getUniqueId().equals(ghost.uuid)) {
+        for (UUID viewerUuid : activeBorderViewers) {
+            if (viewerUuid.equals(ghost.uuid)) {
                 continue;
             }
-            viewer.getScheduler().run(plugin, task -> {
-                if (!viewer.isOnline()) {
-                    ghost.spawnedForViewers.remove(viewer.getUniqueId());
-                    return;
-                }
-                Location vLoc = viewer.getLocation();
-                boolean sameWorld = vLoc.getWorld() != null && vLoc.getWorld().getName().equals(s.worldName());
-                double distSq = sameWorld ? distanceSquared(vLoc, s.x(), s.y(), s.z()) : Double.MAX_VALUE;
+            Player viewer = Bukkit.getPlayer(viewerUuid);
+            if (viewer == null || !viewer.isOnline()) {
+                ghost.spawnedForViewers.remove(viewerUuid);
+                continue;
+            }
 
-                if (sameWorld && distSq <= (ghostRange * ghostRange)) {
-                    boolean newlySpawned = ghost.spawnedForViewers.add(viewer.getUniqueId());
-                    if (newlySpawned) {
-                        sendSpawnPackets(viewer, ghost, s);
-                    } else {
-                        sendUpdatePackets(viewer, ghost, s);
-                    }
-                } else if (ghost.spawnedForViewers.remove(viewer.getUniqueId())) {
-                    sendDestroyPackets(viewer, ghost, "PLAYER_STATE".equals(s.type()));
+            Location vLoc = viewer.getLocation();
+            if (!vLoc.getWorld().getName().equalsIgnoreCase(p.worldName())) {
+                if (ghost.spawnedForViewers.remove(viewerUuid)) {
+                    sendDestroyPackets(viewer, ghost, "PLAYER".equals(p.entityKind()));
                 }
-            }, null);
+                continue;
+            }
+
+            double distSq = distanceSquared(vLoc, p.x(), p.y(), p.z());
+
+            if (distSq <= ghostRangeSq) {
+                boolean newlySpawned = ghost.spawnedForViewers.add(viewerUuid);
+                if (newlySpawned || "SPAWN".equals(p.action())) {
+                    sendSpawnPackets(viewer, ghost, p);
+                } else {
+                    switch (p.action()) {
+                        case "MOVE" -> {
+                            com.github.retrooper.packetevents.protocol.world.Location peLoc =
+                                    new com.github.retrooper.packetevents.protocol.world.Location(
+                                            p.x(), p.y(), p.z(), p.yaw(), p.pitch()
+                                    );
+                            pm.sendPacket(viewer, new WrapperPlayServerEntityTeleport(ghost.syntheticEntityId, peLoc, true));
+                            if ("PLAYER".equals(p.entityKind())) {
+                                pm.sendPacket(viewer, new WrapperPlayServerEntityHeadLook(ghost.syntheticEntityId, p.headYaw()));
+                            }
+                        }
+                        case "EQUIP" -> sendEquipmentOnly(viewer, ghost, p.equipmentBase64());
+                        case "METADATA" -> sendMetadataOnly(viewer, ghost, p.metaFlags(), p.poseOrdinal());
+                        case "SWING" -> pm.sendPacket(viewer, new WrapperPlayServerEntityAnimation(
+                                ghost.syntheticEntityId,
+                                WrapperPlayServerEntityAnimation.EntityAnimationType.SWING_MAIN_ARM
+                        ));
+                    }
+                }
+            } else if (ghost.spawnedForViewers.remove(viewerUuid)) {
+                sendDestroyPackets(viewer, ghost, "PLAYER".equals(p.entityKind()));
+            }
         }
     }
 
-    private void sendSpawnPackets(Player viewer, RemoteGhost ghost, GhostPlayerState s) {
+    private void sendSpawnPackets(Player viewer, RemoteGhost ghost, GhostPacket s) {
         var pm = PacketEvents.getAPI().getPlayerManager();
-        boolean isPlayer = "PLAYER_STATE".equals(s.type());
+        boolean isPlayer = "PLAYER".equals(s.entityKind());
 
         if (isPlayer) {
             List<TextureProperty> props = new ArrayList<>();
@@ -486,78 +571,49 @@ public final class PacketEventsGhostMirror implements Listener {
         pm.sendPacket(viewer, spawnPacket);
 
         if (isPlayer) {
-            sendMetadataAndEquipment(viewer, ghost, s);
             pm.sendPacket(viewer, new WrapperPlayServerEntityHeadLook(ghost.syntheticEntityId, s.headYaw()));
+            sendMetadataOnly(viewer, ghost, s.metaFlags(), s.poseOrdinal());
+            if (s.equipmentBase64() != null) {
+                sendEquipmentOnly(viewer, ghost, s.equipmentBase64());
+            }
         }
     }
 
-    private void sendUpdatePackets(Player viewer, RemoteGhost ghost, GhostPlayerState s) {
-        var pm = PacketEvents.getAPI().getPlayerManager();
-        com.github.retrooper.packetevents.protocol.world.Location peLoc =
-                new com.github.retrooper.packetevents.protocol.world.Location(
-                        s.x(), s.y(), s.z(), s.yaw(), s.pitch()
-                );
+    private void sendMetadataOnly(Player viewer, RemoteGhost ghost, byte flags, int poseOrdinal) {
+        EntityPose[] poses = EntityPose.values();
+        EntityPose pose = (poseOrdinal >= 0 && poseOrdinal < poses.length) ? poses[poseOrdinal] : EntityPose.STANDING;
 
-        pm.sendPacket(viewer, new WrapperPlayServerEntityTeleport(ghost.syntheticEntityId, peLoc, true));
-        if ("PLAYER_STATE".equals(s.type())) {
-            pm.sendPacket(viewer, new WrapperPlayServerEntityHeadLook(ghost.syntheticEntityId, s.headYaw()));
-            sendMetadataAndEquipment(viewer, ghost, s);
-        }
-    }
-
-    private void sendMetadataAndEquipment(Player viewer, RemoteGhost ghost, GhostPlayerState s) {
-        var pm = PacketEvents.getAPI().getPlayerManager();
-
-        byte flags = 0;
-        if (s.sneaking()) flags |= 0x02;
-        if (s.sprinting()) flags |= 0x08;
-        if (s.swimming()) flags |= 0x10;
-        if (s.gliding()) flags |= (byte) 0x80;
-
-        EntityPose pose = EntityPose.STANDING;
-        if (s.gliding()) pose = EntityPose.FALL_FLYING;
-        else if (s.swimming()) pose = EntityPose.SWIMMING;
-        else if (s.sneaking()) pose = EntityPose.CROUCHING;
-
-        // PacketEvents 2.7.0 EntityData is non-generic: (int index, EntityDataType<?> type, Object value)
         List<EntityData> metadata = List.of(
                 new EntityData(0, EntityDataTypes.BYTE, flags),
                 new EntityData(6, EntityDataTypes.ENTITY_POSE, pose),
                 new EntityData(17, EntityDataTypes.BYTE, (byte) 0x7F)
         );
-        pm.sendPacket(viewer, new WrapperPlayServerEntityMetadata(ghost.syntheticEntityId, metadata));
+        PacketEvents.getAPI().getPlayerManager().sendPacket(viewer, new WrapperPlayServerEntityMetadata(ghost.syntheticEntityId, metadata));
+    }
 
-        if (s.equipmentBase64() != null && !s.equipmentBase64().isEmpty()) {
-            try {
-                byte[] raw = Base64.getDecoder().decode(s.equipmentBase64());
-                ItemStack[] items = ItemStack.deserializeItemsFromBytes(raw);
-                List<Equipment> equipment = List.of(
-                        new Equipment(EquipmentSlot.MAIN_HAND, toPeItem(items, 0)),
-                        new Equipment(EquipmentSlot.OFF_HAND, toPeItem(items, 1)),
-                        new Equipment(EquipmentSlot.HELMET, toPeItem(items, 2)),
-                        new Equipment(EquipmentSlot.CHEST_PLATE, toPeItem(items, 3)),
-                        new Equipment(EquipmentSlot.LEGGINGS, toPeItem(items, 4)),
-                        new Equipment(EquipmentSlot.BOOTS, toPeItem(items, 5))
-                );
-                pm.sendPacket(viewer, new WrapperPlayServerEntityEquipment(ghost.syntheticEntityId, equipment));
-            } catch (Exception ignored) {
-            }
+    private void sendEquipmentOnly(Player viewer, RemoteGhost ghost, String equipmentBase64) {
+        if (equipmentBase64 == null || equipmentBase64.isEmpty()) {
+            return;
+        }
+        try {
+            byte[] raw = Base64.getDecoder().decode(equipmentBase64);
+            ItemStack[] items = ItemStack.deserializeItemsFromBytes(raw);
+            List<Equipment> equipment = List.of(
+                    new Equipment(EquipmentSlot.MAIN_HAND, toPeItem(items, 0)),
+                    new Equipment(EquipmentSlot.OFF_HAND, toPeItem(items, 1)),
+                    new Equipment(EquipmentSlot.HELMET, toPeItem(items, 2)),
+                    new Equipment(EquipmentSlot.CHEST_PLATE, toPeItem(items, 3)),
+                    new Equipment(EquipmentSlot.LEGGINGS, toPeItem(items, 4)),
+                    new Equipment(EquipmentSlot.BOOTS, toPeItem(items, 5))
+            );
+            PacketEvents.getAPI().getPlayerManager().sendPacket(viewer, new WrapperPlayServerEntityEquipment(ghost.syntheticEntityId, equipment));
+        } catch (Exception ignored) {
         }
     }
 
     private com.github.retrooper.packetevents.protocol.item.ItemStack toPeItem(ItemStack[] arr, int idx) {
         ItemStack bukkit = (idx < arr.length && arr[idx] != null) ? arr[idx] : new ItemStack(Material.AIR);
         return SpigotConversionUtil.fromBukkitItemStack(bukkit);
-    }
-
-    private void sendToGhostViewers(RemoteGhost ghost, Object packet) {
-        var pm = PacketEvents.getAPI().getPlayerManager();
-        for (UUID viewerId : ghost.spawnedForViewers) {
-            Player viewer = Bukkit.getPlayer(viewerId);
-            if (viewer != null && viewer.isOnline()) {
-                pm.sendPacket(viewer, (com.github.retrooper.packetevents.wrapper.PacketWrapper<?>) packet);
-            }
-        }
     }
 
     private void sendDestroyPackets(Player viewer, RemoteGhost ghost, boolean removePlayerInfo) {
@@ -569,15 +625,11 @@ public final class PacketEventsGhostMirror implements Listener {
     }
 
     private void destroyGhostForAllViewers(RemoteGhost ghost) {
-        boolean isPlayer = ghost.state != null && "PLAYER_STATE".equals(ghost.state.type());
+        boolean isPlayer = ghost.lastState != null && "PLAYER".equals(ghost.lastState.entityKind());
         for (UUID viewerId : ghost.spawnedForViewers) {
             Player viewer = Bukkit.getPlayer(viewerId);
             if (viewer != null && viewer.isOnline()) {
-                viewer.getScheduler().run(plugin, task -> {
-                    if (viewer.isOnline()) {
-                        sendDestroyPackets(viewer, ghost, isPlayer);
-                    }
-                }, null);
+                sendDestroyPackets(viewer, ghost, isPlayer);
             }
         }
         ghost.spawnedForViewers.clear();
@@ -626,26 +678,5 @@ public final class PacketEventsGhostMirror implements Listener {
             }
         }
         return count;
-    }
-
-    public List<NearGhostInfo> getGhostPlayersNear(Location viewerLoc, double radius) {
-        if (viewerLoc == null || viewerLoc.getWorld() == null) {
-            return List.of();
-        }
-        double maxSq = radius * radius;
-        String worldName = viewerLoc.getWorld().getName();
-        List<NearGhostInfo> results = new ArrayList<>();
-
-        for (RemoteGhost ghost : remoteGhosts.values()) {
-            GhostPlayerState s = ghost.state;
-            if (s == null || !"PLAYER_STATE".equals(s.type()) || !worldName.equals(s.worldName())) {
-                continue;
-            }
-            double distSq = distanceSquared(viewerLoc, s.x(), s.y(), s.z());
-            if (distSq <= maxSq) {
-                results.add(new NearGhostInfo(s.username(), s.sourceShard(), Math.sqrt(distSq)));
-            }
-        }
-        return results;
     }
 }
