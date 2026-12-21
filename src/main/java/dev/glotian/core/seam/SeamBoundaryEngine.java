@@ -10,7 +10,6 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
-import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.EnderCrystal;
@@ -214,20 +213,15 @@ public final class SeamBoundaryEngine implements Listener {
         return !plugin.getGridManager().isShardHealthyAndOpen(neighborShardId);
     }
 
-    /**
-     * Resolves the target shard with robust fallback handling to prevent false offline flags.
-     */
     public boolean shouldBlockSeamCrossing(Player player, Location to) {
         if (isCombatTagged(player.getUniqueId())) {
             return true;
         }
 
-        String worldName = to.getWorld() != null ? to.getWorld().getName() : "world";
-        String targetShard = plugin.getGridManager().getRegionAt(worldName, to.getX(), to.getZ())
+        String targetShard = plugin.getGridManager().getRegionAt(to.getWorld().getName(), to.getX(), to.getZ())
                 .map(GridManager.GridRegion::shardId)
                 .orElse(null);
 
-        // Failsafe: if point math was exactly on the line, use the seam probe's neighbor
         if (targetShard == null) {
             GridManager.SeamProbe probe = plugin.getGridManager().probeNearestSeam(to);
             if (probe.nearSeam()) {
@@ -235,7 +229,6 @@ public final class SeamBoundaryEngine implements Listener {
             }
         }
 
-        // If target is still null or equals this shard, do not block (it's internal)
         if (targetShard == null || targetShard.equalsIgnoreCase(plugin.getShardId())) {
             return false;
         }
@@ -264,18 +257,21 @@ public final class SeamBoundaryEngine implements Listener {
             lastWarningMs.put(player.getUniqueId(), now);
             player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 1.0f, 0.6f);
 
-            String reason = isCombatTagged(player.getUniqueId())
-                    ? "ᴄᴏᴍʙᴀᴛ ᴛᴀɢɢᴇᴅ — sʜᴀʀᴅ ʙᴏʀᴅᴇʀ ʟᴏᴄᴋᴇᴅ"
-                    : GlotianCorePlugin.toSmallCaps("Neighbor Shard Offline Or Full");
+            String neighbor = probe.nearSeam() ? probe.neighborShardId() : null;
+            String reason;
+
+            if (isCombatTagged(player.getUniqueId())) {
+                reason = "ᴄᴏᴍʙᴀᴛ ᴛᴀɢɢᴇᴅ — sʜᴀʀᴅ ʙᴏʀᴅᴇʀ ʟᴏᴄᴋᴇᴅ";
+            } else if (neighbor != null && plugin.getGridManager().isMaintenance(neighbor)) {
+                reason = GlotianCorePlugin.toSmallCaps("Neighbor Shard Under Maintenance");
+            } else {
+                reason = GlotianCorePlugin.toSmallCaps("Neighbor Shard Offline Or Full");
+            }
 
             player.sendActionBar(plugin.parseMiniMessage("<#FF2222>✖ " + reason));
             player.sendMessage(plugin.parseMiniMessage("<#FF2222>" + reason));
         }
     }
-
-    // -------------------------------------------------------------------------
-    // PvP Combat Tagging Listeners (Players, Crystals, Anchors, Projectiles)
-    // -------------------------------------------------------------------------
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityDamageByEntity(EntityDamageByEntityEvent event) {
@@ -324,10 +320,6 @@ public final class SeamBoundaryEngine implements Listener {
             tagPlayer(victim);
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Seam Anti-Exploit Listeners
-    // -------------------------------------------------------------------------
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPlayerTeleportAcrossSeam(PlayerTeleportEvent event) {
