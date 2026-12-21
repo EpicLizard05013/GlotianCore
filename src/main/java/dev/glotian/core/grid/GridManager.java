@@ -98,7 +98,25 @@ public final class GridManager implements Listener {
         }
     }
 
+    /** One shared edge between this shard and a neighbour, precomputed so probing a seam is cheap. */
+    private record Seam(
+            SeamProbe.Axis axis,
+            double coordinate,
+            double outwardNormal,
+            String neighborShardId,
+            double rangeMin,
+            double rangeMax
+    ) {
+    }
+
+    /** Everything we need to know about one world, computed once instead of on every player move. */
+    private record WorldGrid(List<GridRegion> regions, GridRegion own, List<Seam> seams) {
+    }
+
+    private static final SeamProbe NO_SEAM = new SeamProbe(false, null, Double.MAX_VALUE, SeamProbe.Axis.X, 0.0, 0.0);
+
     private final GlotianCorePlugin plugin;
+    private final ConcurrentHashMap<String, WorldGrid> worldGridCache = new ConcurrentHashMap<>();
     private final Map<String, List<GridRegion>> regionsByWorld = new HashMap<>();
     private final Set<String> configuredShardIds = new LinkedHashSet<>();
     private final ConcurrentHashMap<String, ShardHeartbeat> shardStatuses = new ConcurrentHashMap<>();
@@ -120,6 +138,7 @@ public final class GridManager implements Listener {
     public synchronized void loadGridConfig() {
         regionsByWorld.clear();
         configuredShardIds.clear();
+        worldGridCache.clear();
 
         var cfg = plugin.getConfig();
         this.autoScaleNether = cfg.getBoolean("grid.auto-scale-nether", true);
@@ -241,39 +260,41 @@ public final class GridManager implements Listener {
             plugin.getRedisSync().setex(selfKey, ttlSec, selfJson);
             plugin.setRedisPingMs(Math.max(1L, (System.nanoTime() - pingStart) / 1_000_000L));
 
-            // Pull heartbeats and maintenance status for all shards
-            List<String> keys = configuredShardIds.stream()
-                    .map(id -> HEARTBEAT_KEY_PREFIX + id)
-                    .toList();
+            // Pull heartbeats AND maintenance flags for all shards with a single Redis round trip
+            List<String> keys = new ArrayList<>(configuredShardIds.size() * 2);
+            for (String id : configuredShardIds) {
+                keys.add(HEARTBEAT_KEY_PREFIX + id);
+                keys.add(MAINTENANCE_KEY_PREFIX + id);
+            }
             if (!keys.isEmpty()) {
                 var values = plugin.getRedisSync().mget(keys.toArray(String[]::new));
                 for (var kv : values) {
-                    String shard = kv.getKey().substring(HEARTBEAT_KEY_PREFIX.length()).toLowerCase(Locale.ROOT);
-                    if (kv.hasValue() && kv.getValue() != null) {
-                        ShardHeartbeat parsed = plugin.getGson().fromJson(kv.getValue(), ShardHeartbeat.class);
-                        if (parsed != null) {
-                            shardStatuses.put(shard, parsed);
+                    String key = kv.getKey();
+                    if (key.startsWith(HEARTBEAT_KEY_PREFIX)) {
+                        String shard = key.substring(HEARTBEAT_KEY_PREFIX.length()).toLowerCase(Locale.ROOT);
+                        if (kv.hasValue() && kv.getValue() != null) {
+                            ShardHeartbeat parsed = plugin.getGson().fromJson(kv.getValue(), ShardHeartbeat.class);
+                            if (parsed != null) {
+                                shardStatuses.put(shard, parsed);
+                            }
+                        } else if (!shard.equals(selfId)) {
+                            shardStatuses.compute(shard, (k, existing) -> new ShardHeartbeat(
+                                    shard,
+                                    false,
+                                    0,
+                                    existing != null ? existing.maxPlayers() : maxPlayers,
+                                    0.0,
+                                    0.0,
+                                    0L,
+                                    0L,
+                                    0L
+                            ));
                         }
-                    } else if (!shard.equals(selfId)) {
-                        shardStatuses.compute(shard, (k, existing) -> new ShardHeartbeat(
-                                shard,
-                                false,
-                                0,
-                                existing != null ? existing.maxPlayers() : maxPlayers,
-                                0.0,
-                                0.0,
-                                0L,
-                                0L,
-                                0L
-                        ));
+                    } else if (key.startsWith(MAINTENANCE_KEY_PREFIX)) {
+                        String shard = key.substring(MAINTENANCE_KEY_PREFIX.length()).toLowerCase(Locale.ROOT);
+                        maintenanceModes.put(shard, kv.hasValue() && "true".equalsIgnoreCase(kv.getValue()));
                     }
                 }
-            }
-
-            // Sync maintenance states
-            for (String shard : configuredShardIds) {
-                String maintVal = plugin.getRedisSync().get(MAINTENANCE_KEY_PREFIX + shard);
-                maintenanceModes.put(shard, "true".equalsIgnoreCase(maintVal));
             }
 
         } catch (Exception ex) {
@@ -310,6 +331,64 @@ public final class GridManager implements Listener {
     }
 
     public List<GridRegion> getRegionsForWorld(String worldName) {
+        return worldGrid(worldName).regions();
+    }
+
+    private WorldGrid worldGrid(String worldName) {
+        String key = worldName == null ? "world" : worldName;
+        WorldGrid cached = worldGridCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        WorldGrid built = buildWorldGrid(key);
+        // Do not cache a guess made before the world finished loading
+        if (Bukkit.getWorld(key) != null) {
+            worldGridCache.put(key, built);
+        }
+        return built;
+    }
+
+    private WorldGrid buildWorldGrid(String worldName) {
+        List<GridRegion> regions = computeRegionsForWorld(worldName);
+
+        String self = plugin.getShardId().trim().toLowerCase(Locale.ROOT);
+        GridRegion own = null;
+        for (GridRegion region : regions) {
+            if (region.shardId().equalsIgnoreCase(self)) {
+                own = region;
+                break;
+            }
+        }
+
+        List<Seam> seams = new ArrayList<>();
+        if (own != null) {
+            for (GridRegion other : regions) {
+                if (other.shardId().equalsIgnoreCase(own.shardId())) {
+                    continue;
+                }
+                double zMin = Math.min(own.minZ(), other.minZ()) - 32.0;
+                double zMax = Math.max(own.maxZ(), other.maxZ()) + 32.0;
+                double xMin = Math.min(own.minX(), other.minX()) - 32.0;
+                double xMax = Math.max(own.maxX(), other.maxX()) + 32.0;
+
+                if (Math.abs(own.maxX() - other.minX()) < 1.0) {
+                    seams.add(new Seam(SeamProbe.Axis.X, own.maxX(), -1.0, other.shardId(), zMin, zMax));
+                }
+                if (Math.abs(own.minX() - other.maxX()) < 1.0) {
+                    seams.add(new Seam(SeamProbe.Axis.X, own.minX(), 1.0, other.shardId(), zMin, zMax));
+                }
+                if (Math.abs(own.maxZ() - other.minZ()) < 1.0) {
+                    seams.add(new Seam(SeamProbe.Axis.Z, own.maxZ(), -1.0, other.shardId(), xMin, xMax));
+                }
+                if (Math.abs(own.minZ() - other.maxZ()) < 1.0) {
+                    seams.add(new Seam(SeamProbe.Axis.Z, own.minZ(), 1.0, other.shardId(), xMin, xMax));
+                }
+            }
+        }
+        return new WorldGrid(regions, own, List.copyOf(seams));
+    }
+
+    private List<GridRegion> computeRegionsForWorld(String worldName) {
         String normalized = normalizeWorldName(worldName);
         List<GridRegion> direct = regionsByWorld.get(normalized);
         if (direct != null && !direct.isEmpty()) {
@@ -346,13 +425,7 @@ public final class GridManager implements Listener {
     }
 
     public Optional<GridRegion> getOwnRegion(String worldName) {
-        String self = plugin.getShardId().trim().toLowerCase(Locale.ROOT);
-        for (GridRegion region : getRegionsForWorld(worldName)) {
-            if (region.shardId().equalsIgnoreCase(self)) {
-                return Optional.of(region);
-            }
-        }
-        return Optional.empty();
+        return Optional.ofNullable(worldGrid(worldName).own());
     }
 
     public String resolveTargetShard(Location location) {
@@ -442,72 +515,51 @@ public final class GridManager implements Listener {
 
     public SeamProbe probeNearestSeam(Location location) {
         if (location == null || location.getWorld() == null) {
-            return new SeamProbe(false, null, Double.MAX_VALUE, SeamProbe.Axis.X, 0.0, 0.0);
+            return NO_SEAM;
         }
-        String worldName = location.getWorld().getName();
-        Optional<GridRegion> ownOpt = getOwnRegion(worldName);
-        if (ownOpt.isEmpty()) {
-            return new SeamProbe(false, null, Double.MAX_VALUE, SeamProbe.Axis.X, 0.0, 0.0);
+        WorldGrid grid = worldGrid(location.getWorld().getName());
+        if (grid.own() == null || grid.seams().isEmpty()) {
+            return NO_SEAM;
         }
 
-        GridRegion own = ownOpt.get();
         double x = location.getX();
         double z = location.getZ();
 
         double bestDist = Double.MAX_VALUE;
-        SeamProbe bestProbe = new SeamProbe(false, null, Double.MAX_VALUE, SeamProbe.Axis.X, 0.0, 0.0);
-
-        List<GridRegion> all = getRegionsForWorld(worldName);
-        for (GridRegion other : all) {
-            if (other.shardId().equalsIgnoreCase(own.shardId())) {
+        Seam best = null;
+        for (Seam seam : grid.seams()) {
+            boolean xAxis = seam.axis() == SeamProbe.Axis.X;
+            double along = xAxis ? z : x;
+            if (along < seam.rangeMin() || along > seam.rangeMax()) {
                 continue;
             }
-
-            // Shared X seam (East or West border)
-            if (z >= (Math.min(own.minZ(), other.minZ()) - 32.0) && z <= (Math.max(own.maxZ(), other.maxZ()) + 32.0)) {
-                if (Math.abs(own.maxX() - other.minX()) < 1.0) {
-                    double dist = Math.abs(own.maxX() - x);
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        bestProbe = new SeamProbe(true, other.shardId(), dist, SeamProbe.Axis.X, own.maxX(), -1.0);
-                    }
-                }
-                if (Math.abs(own.minX() - other.maxX()) < 1.0) {
-                    double dist = Math.abs(x - own.minX());
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        bestProbe = new SeamProbe(true, other.shardId(), dist, SeamProbe.Axis.X, own.minX(), 1.0);
-                    }
-                }
-            }
-
-            // Shared Z seam (South or North border)
-            if (x >= (Math.min(own.minX(), other.minX()) - 32.0) && x <= (Math.max(own.maxX(), other.maxX()) + 32.0)) {
-                if (Math.abs(own.maxZ() - other.minZ()) < 1.0) {
-                    double dist = Math.abs(own.maxZ() - z);
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        bestProbe = new SeamProbe(true, other.shardId(), dist, SeamProbe.Axis.Z, own.maxZ(), -1.0);
-                    }
-                }
-                if (Math.abs(own.minZ() - other.maxZ()) < 1.0) {
-                    double dist = Math.abs(z - own.minZ());
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        bestProbe = new SeamProbe(true, other.shardId(), dist, SeamProbe.Axis.Z, own.minZ(), 1.0);
-                    }
-                }
+            double dist = Math.abs(seam.coordinate() - (xAxis ? x : z));
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = seam;
             }
         }
-        return bestProbe;
+        if (best == null) {
+            return NO_SEAM;
+        }
+        return new SeamProbe(true, best.neighborShardId(), bestDist, best.axis(), best.coordinate(), best.outwardNormal());
     }
 
     public boolean crossesSeam(Location from, Location to) {
         if (from == null || to == null || to.getWorld() == null) {
             return false;
         }
-        Optional<GridRegion> dest = getRegionAt(to.getWorld().getName(), to.getX(), to.getZ());
-        return dest.isPresent() && !dest.get().shardId().equalsIgnoreCase(plugin.getShardId());
+        WorldGrid grid = worldGrid(to.getWorld().getName());
+        // Fast path: the destination is still inside our own area, so nothing is crossed
+        if (grid.own() != null && grid.own().contains(to.getX(), to.getZ())) {
+            return false;
+        }
+        for (GridRegion region : grid.regions()) {
+            if (region.contains(to.getX(), to.getZ())) {
+                return !region.shardId().equalsIgnoreCase(plugin.getShardId());
+            }
+        }
+        return false;
     }
 
     public Map<String, ShardHeartbeat> getShardStatuses() {
