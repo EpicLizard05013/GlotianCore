@@ -10,9 +10,12 @@ import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.milkbowl.vault.chat.Chat;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -45,7 +48,7 @@ public final class ClusterSocialAndCommands implements Listener {
     public static final String DIRECTORY_HASH_KEY = "glotian:directory";
 
     private record SocialPacket(
-            String type, // "CHAT", "PRIVATE_MSG"
+            String type,
             String sourceShard,
             String senderUuid,
             String senderName,
@@ -55,7 +58,7 @@ public final class ClusterSocialAndCommands implements Listener {
     }
 
     private record TpaPacket(
-            String type, // "TPA_REQUEST", "TPA_ACK", "TPA_EXECUTE", "ADMIN_TP_LOOKUP"
+            String type,
             String sourceShard,
             String targetShard,
             String requesterUuid,
@@ -120,7 +123,7 @@ public final class ClusterSocialAndCommands implements Listener {
         Bukkit.getPluginManager().registerEvents(this, plugin);
 
         for (Player online : Bukkit.getOnlinePlayers()) {
-            plugin.getRedisAsync().hset(DIRECTORY_HASH_KEY, online.getName().toLowerCase(Locale.ROOT), plugin.getShardId());
+            plugin.getRedisAsync().hset(DIRECTORY_HASH_KEY, online.getName().toLowerCase(Locale.ROOT), plugin.getShardId().toLowerCase(Locale.ROOT));
         }
 
         registerCommands();
@@ -150,6 +153,47 @@ public final class ClusterSocialAndCommands implements Listener {
     }
 
     private void registerCommands() {
+        // Core cluster command (/glotian and /goliath)
+        plugin.registerCommand(new GlotianCommand("glotian", "GlotianCore cluster manager", List.of("goliath"), "glotian.admin", (sender, label, args) -> {
+            if (args.length > 0) {
+                String sub = args[0].toLowerCase(Locale.ROOT);
+
+                if (sub.equals("reload")) {
+                    plugin.reloadConfig();
+                    plugin.getGridManager().loadGridConfig();
+                    plugin.getSeamBoundaryEngine().reloadSettings();
+                    sender.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("GlotianCore cluster configuration reloaded.")));
+                    return true;
+                }
+
+                if (sub.equals("test")) {
+                    String targetShard = (args.length > 1) ? args[1].toLowerCase(Locale.ROOT) : plugin.getShardId().toLowerCase(Locale.ROOT);
+                    runDiagnosticTest(sender, targetShard);
+                    return true;
+                }
+
+                if (sub.equals("debug") && sender instanceof Player player) {
+                    UUID id = player.getUniqueId();
+                    if (debugHudPlayers.remove(id)) {
+                        player.sendMessage(plugin.parseMiniMessage("<#FF2222>" + GlotianCorePlugin.toSmallCaps("Glotian Debug HUD Disabled")));
+                    } else {
+                        debugHudPlayers.add(id);
+                        player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Glotian Debug HUD Enabled")));
+                    }
+                    return true;
+                }
+            }
+
+            sender.sendMessage(plugin.parseMiniMessage(
+                    "<#00FF55>" + GlotianCorePlugin.toSmallCaps("GlotianCore Cluster") + " <gray>[" + plugin.getShardId() + "]\n"
+                            + "<gray>• <white>/glotian reload <gray>— Reload config & bounds\n"
+                            + "<gray>• <white>/glotian test <shard> <gray>— Diagnose heartbeat & Redis link\n"
+                            + "<gray>• <white>/glotian debug <gray>— Toggle actionbar HUD"
+            ));
+            return true;
+        }));
+
+        // /shard & /shards GUI
         plugin.registerCommand(new GlotianCommand("shard", "Open the Glotian shard cluster GUI", List.of("shards"), "glotian.shards.gui", (sender, label, args) -> {
             if (!(sender instanceof Player player)) {
                 sender.sendMessage("Players only.");
@@ -159,6 +203,7 @@ public final class ClusterSocialAndCommands implements Listener {
             return true;
         }));
 
+        // Teleportation System
         plugin.registerCommand(new GlotianCommand("tpa", "Request cross-shard teleport to a player", List.of(), "glotian.tpa", (sender, label, args) -> {
             if (!(sender instanceof Player player) || args.length < 1) {
                 sender.sendMessage(plugin.parseMiniMessage("<#FF2222>" + GlotianCorePlugin.toSmallCaps("Usage: /tpa <player>")));
@@ -194,6 +239,7 @@ public final class ClusterSocialAndCommands implements Listener {
             return true;
         }));
 
+        // Messaging
         plugin.registerCommand(new GlotianCommand("msg", "Send a cross-shard private message", List.of("tell", "w"), "glotian.msg", (sender, label, args) -> {
             if (!(sender instanceof Player player) || args.length < 2) {
                 sender.sendMessage(plugin.parseMiniMessage("<#FF2222>" + GlotianCorePlugin.toSmallCaps("Usage: /msg <player> <message>")));
@@ -227,41 +273,129 @@ public final class ClusterSocialAndCommands implements Listener {
             return true;
         }));
 
-        plugin.registerCommand(new GlotianCommand("glotian", "GlotianCore administration & debug HUD", List.of(), "glotian.debug", (sender, label, args) -> {
-            if (args.length > 0 && args[0].equalsIgnoreCase("debug") && sender instanceof Player player) {
-                UUID id = player.getUniqueId();
-                if (debugHudPlayers.remove(id)) {
-                    player.sendMessage(plugin.parseMiniMessage("<#FF2222>" + GlotianCorePlugin.toSmallCaps("Glotian Debug HUD Disabled")));
-                } else {
-                    debugHudPlayers.add(id);
-                    player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Glotian Debug HUD Enabled")));
-                }
+        // Essentials Commands Suite
+        plugin.registerCommand(new GlotianCommand("spawn", "Teleport to your shard's spawn point", List.of(), "glotian.spawn", (sender, label, args) -> {
+            if (!(sender instanceof Player player)) return true;
+            Location spawnLoc = player.getWorld().getSpawnLocation();
+            player.teleportAsync(spawnLoc);
+            player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Teleported to spawn.")));
+            return true;
+        }));
+
+        plugin.registerCommand(new GlotianCommand("fly", "Toggle flight mode", List.of(), "glotian.fly", (sender, label, args) -> {
+            if (!(sender instanceof Player player)) return true;
+            player.getScheduler().run(plugin, task -> {
+                boolean state = !player.getAllowFlight();
+                player.setAllowFlight(state);
+                player.setFlying(state);
+                player.sendMessage(plugin.parseMiniMessage(state
+                        ? "<#00FF55>" + GlotianCorePlugin.toSmallCaps("Flight enabled.")
+                        : "<#FF2222>" + GlotianCorePlugin.toSmallCaps("Flight disabled.")));
+            }, null);
+            return true;
+        }));
+
+        plugin.registerCommand(new GlotianCommand("heal", "Heal player to maximum health", List.of(), "glotian.heal", (sender, label, args) -> {
+            Player target = (args.length > 0) ? Bukkit.getPlayer(args[0]) : (sender instanceof Player p ? p : null);
+            if (target == null) {
+                sender.sendMessage(plugin.parseMiniMessage("<#FF2222>" + GlotianCorePlugin.toSmallCaps("Player not found.")));
                 return true;
             }
-            if (args.length > 0 && args[0].equalsIgnoreCase("reload") && sender.hasPermission("glotian.admin")) {
-                plugin.reloadConfig();
-                plugin.getGridManager().loadGridConfig();
-                plugin.getSeamBoundaryEngine().reloadSettings();
-                sender.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("GlotianCore Configuration Reloaded")));
+            target.getScheduler().run(plugin, task -> {
+                AttributeInstance maxHp = target.getAttribute(Attribute.MAX_HEALTH);
+                double max = maxHp != null ? maxHp.getValue() : 20.0;
+                target.setHealth(max);
+                target.setFoodLevel(20);
+                target.setFireTicks(0);
+                target.getActivePotionEffects().forEach(e -> target.removePotionEffect(e.getType()));
+                target.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("You have been restored to full health.")));
+            }, null);
+            return true;
+        }));
+
+        plugin.registerCommand(new GlotianCommand("feed", "Satisfy hunger", List.of(), "glotian.feed", (sender, label, args) -> {
+            if (!(sender instanceof Player player)) return true;
+            player.getScheduler().run(plugin, task -> {
+                player.setFoodLevel(20);
+                player.setSaturation(20.0f);
+                player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Your hunger has been satisfied.")));
+            }, null);
+            return true;
+        }));
+
+        plugin.registerCommand(new GlotianCommand("speed", "Set walk or fly speed (1-10)", List.of(), "glotian.speed", (sender, label, args) -> {
+            if (!(sender instanceof Player player) || args.length < 1) {
+                sender.sendMessage(plugin.parseMiniMessage("<#FF2222>" + GlotianCorePlugin.toSmallCaps("Usage: /speed <1-10>")));
                 return true;
             }
-            sender.sendMessage(plugin.parseMiniMessage(
-                    "<#00FF55>" + GlotianCorePlugin.toSmallCaps("GlotianCore")
-                            + " <gray>[" + plugin.getShardId() + "] | "
-                            + GlotianCorePlugin.toSmallCaps("Usage: /glotian debug | /glotian reload")
-            ));
+            try {
+                int val = Integer.parseInt(args[0]);
+                val = Math.max(1, Math.min(10, val));
+                float spd = val / 10.0f;
+                player.getScheduler().run(plugin, task -> {
+                    if (player.isFlying()) {
+                        player.setFlySpeed(spd);
+                        player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Fly speed set to ") + val));
+                    } else {
+                        player.setWalkSpeed(spd);
+                        player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Walk speed set to ") + val));
+                    }
+                }, null);
+            } catch (NumberFormatException ex) {
+                sender.sendMessage(plugin.parseMiniMessage("<#FF2222>" + GlotianCorePlugin.toSmallCaps("Invalid number.")));
+            }
+            return true;
+        }));
+
+        plugin.registerCommand(new GlotianCommand("craft", "Open a virtual workbench", List.of("wb", "workbench"), "glotian.craft", (sender, label, args) -> {
+            if (!(sender instanceof Player player)) return true;
+            player.getScheduler().run(plugin, task -> player.openWorkbench(null, true), null);
+            return true;
+        }));
+
+        plugin.registerCommand(new GlotianCommand("enderchest", "Open your ender chest", List.of("ec"), "glotian.ec", (sender, label, args) -> {
+            if (!(sender instanceof Player player)) return true;
+            player.getScheduler().run(plugin, task -> player.openInventory(player.getEnderChest()), null);
             return true;
         }));
     }
 
-    // -------------------------------------------------------------------------
-    // Player Directory & Debug HUD
-    // -------------------------------------------------------------------------
+    private void runDiagnosticTest(CommandSender sender, String targetShard) {
+        sender.sendMessage(plugin.parseMiniMessage("<yellow>" + GlotianCorePlugin.toSmallCaps("Pinging Redis cluster for shard '") + targetShard + "'..."));
+
+        long start = System.nanoTime();
+        plugin.getRedisAsync().get(GridManager.HEARTBEAT_KEY_PREFIX + targetShard).thenAccept(rawJson -> {
+            long ping = Math.max(1L, (System.nanoTime() - start) / 1_000_000L);
+
+            if (rawJson == null) {
+                sender.sendMessage(plugin.parseMiniMessage(
+                        "<#FF2222>✖ " + GlotianCorePlugin.toSmallCaps("Heartbeat MISSING for shard '") + targetShard + "'!\n"
+                                + "<gray>• Key checked: <white>" + GridManager.HEARTBEAT_KEY_PREFIX + targetShard + "\n"
+                                + "<gray>• Reason: Shard is either down or using a different shard.id in config.yml."
+                ));
+                return;
+            }
+
+            GridManager.ShardHeartbeat hb = plugin.getGson().fromJson(rawJson, GridManager.ShardHeartbeat.class);
+            long ageMs = System.currentTimeMillis() - hb.timestampMs();
+
+            sender.sendMessage(plugin.parseMiniMessage(
+                    "<#00FF55>✔ " + GlotianCorePlugin.toSmallCaps("Shard '") + targetShard + "' " + GlotianCorePlugin.toSmallCaps("is ONLINE & REGISTERED") + "!\n"
+                            + "<gray>• Redis Ping: <#00FF55>" + ping + "ms\n"
+                            + "<gray>• Heartbeat Age: <white>" + ageMs + "ms ago\n"
+                            + "<gray>• Players: <white>" + hb.playerCount() + "/" + hb.maxPlayers() + "\n"
+                            + "<gray>• Regional TPS: <#00FF55>" + String.format("%.2f", hb.tps()) + " <dark_gray>| <gray>MSPT: <aqua>" + String.format("%.2fms", hb.mspt())
+            ));
+        }).exceptionally(ex -> {
+            sender.sendMessage(plugin.parseMiniMessage("<#FF2222>Redis Error: " + ex.getMessage()));
+            return null;
+        });
+    }
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         String key = event.getPlayer().getName().toLowerCase(Locale.ROOT);
-        plugin.getRedisAsync().hset(DIRECTORY_HASH_KEY, key, plugin.getShardId());
+        plugin.getRedisAsync().hset(DIRECTORY_HASH_KEY, key, plugin.getShardId().toLowerCase(Locale.ROOT));
     }
 
     @EventHandler
@@ -310,10 +444,6 @@ public final class ClusterSocialAndCommands implements Listener {
         player.sendActionBar(plugin.parseMiniMessage(text));
     }
 
-    // -------------------------------------------------------------------------
-    // /shard & /shards 27-Slot Cluster GUI
-    // -------------------------------------------------------------------------
-
     public void openShardGui(Player player) {
         ShardGuiHolder holder = new ShardGuiHolder();
         Inventory gui = Bukkit.createInventory(
@@ -343,12 +473,12 @@ public final class ClusterSocialAndCommands implements Listener {
             if (idx >= centerSlots.length) break;
             int slot = centerSlots[idx++];
 
-            GridManager.ShardHeartbeat hb = statuses.get(shardId);
-            boolean healthy = shardId.equals(plugin.getShardId()) || (hb != null && hb.isHealthy(now, ttlMs));
-            boolean current = shardId.equals(plugin.getShardId());
+            GridManager.ShardHeartbeat hb = statuses.get(shardId.toLowerCase(Locale.ROOT));
+            boolean healthy = shardId.equalsIgnoreCase(plugin.getShardId()) || (hb != null && hb.isHealthy(now, ttlMs));
+            boolean current = shardId.equalsIgnoreCase(plugin.getShardId());
 
             Optional<GridManager.GridRegion> regionOpt = plugin.getGridManager().getRegionsForWorld(player.getWorld().getName())
-                    .stream().filter(r -> r.shardId().equals(shardId)).findFirst();
+                    .stream().filter(r -> r.shardId().equalsIgnoreCase(shardId)).findFirst();
 
             Material mat = current ? Material.LIME_CONCRETE : (healthy ? Material.LIGHT_BLUE_CONCRETE : Material.RED_CONCRETE);
             ItemStack item = new ItemStack(mat);
@@ -379,8 +509,8 @@ public final class ClusterSocialAndCommands implements Listener {
             lore.add(plugin.parseMiniMessage(current
                     ? "<#00FF55>" + GlotianCorePlugin.toSmallCaps("You are connected here")
                     : (healthy
-                        ? "<yellow>" + GlotianCorePlugin.toSmallCaps("Click to transfer to this shard")
-                        : "<#FF2222>" + GlotianCorePlugin.toSmallCaps("Shard unavailable"))));
+                    ? "<yellow>" + GlotianCorePlugin.toSmallCaps("Click to transfer to this shard")
+                    : "<#FF2222>" + GlotianCorePlugin.toSmallCaps("Shard unavailable"))));
 
             meta.lore(lore);
             item.setItemMeta(meta);
@@ -402,7 +532,7 @@ public final class ClusterSocialAndCommands implements Listener {
             return;
         }
         String clickedShard = holder.slotToShard.get(event.getRawSlot());
-        if (clickedShard == null || clickedShard.equals(plugin.getShardId())) {
+        if (clickedShard == null || clickedShard.equalsIgnoreCase(plugin.getShardId())) {
             return;
         }
         if (!plugin.getGridManager().isShardHealthyAndOpen(clickedShard)) {
@@ -417,7 +547,7 @@ public final class ClusterSocialAndCommands implements Listener {
         player.closeInventory();
         Location cur = player.getLocation();
         Optional<GridManager.GridRegion> regionOpt = plugin.getGridManager().getRegionsForWorld(cur.getWorld().getName())
-                .stream().filter(r -> r.shardId().equals(clickedShard)).findFirst();
+                .stream().filter(r -> r.shardId().equalsIgnoreCase(clickedShard)).findFirst();
 
         Location dest = cur.clone();
         if (regionOpt.isPresent()) {
@@ -429,10 +559,6 @@ public final class ClusterSocialAndCommands implements Listener {
         }
         plugin.getAtomicTransferEngine().initiateAtomicTransfer(player, dest, clickedShard);
     }
-
-    // -------------------------------------------------------------------------
-    // Cross-Shard /tpa, /tpahere, /tpaccept, Admin /tp
-    // -------------------------------------------------------------------------
 
     private void sendTpaRequest(Player requester, String targetName, boolean tpaHere) {
         Player local = Bukkit.getPlayerExact(targetName);
@@ -482,13 +608,12 @@ public final class ClusterSocialAndCommands implements Listener {
 
         Location targetLoc = target.getLocation();
         if (req.tpaHere()) {
-            if (req.requesterShard().equals(plugin.getShardId())) {
+            if (req.requesterShard().equalsIgnoreCase(plugin.getShardId())) {
                 Player requester = Bukkit.getPlayer(req.requesterUuid());
                 if (requester != null && requester.isOnline()) {
                     target.teleportAsync(requester.getLocation());
                 }
             } else {
-                // Ask requester shard for requester's live coordinates so target can transfer there
                 TpaPacket lookup = new TpaPacket(
                         "ADMIN_TP_LOOKUP",
                         plugin.getShardId(),
@@ -504,7 +629,7 @@ public final class ClusterSocialAndCommands implements Listener {
             return;
         }
 
-        if (req.requesterShard().equals(plugin.getShardId())) {
+        if (req.requesterShard().equalsIgnoreCase(plugin.getShardId())) {
             Player requester = Bukkit.getPlayer(req.requesterUuid());
             if (requester != null && requester.isOnline()) {
                 requester.teleportAsync(targetLoc);
@@ -583,7 +708,7 @@ public final class ClusterSocialAndCommands implements Listener {
             plugin.getLogger().log(Level.WARNING, "Invalid TPA packet", ex);
             return;
         }
-        if (pkt == null || !plugin.getShardId().equals(pkt.targetShard())) {
+        if (pkt == null || !plugin.getShardId().equalsIgnoreCase(pkt.targetShard())) {
             return;
         }
 
@@ -632,7 +757,7 @@ public final class ClusterSocialAndCommands implements Listener {
                     World w = Bukkit.getWorld(pkt.worldName());
                     if (w == null) w = Bukkit.getWorlds().getFirst();
                     Location dest = new Location(w, pkt.x(), pkt.y(), pkt.z(), pkt.yaw(), pkt.pitch());
-                    if (pkt.sourceShard().equals(plugin.getShardId())) {
+                    if (pkt.sourceShard().equalsIgnoreCase(plugin.getShardId())) {
                         traveler.teleportAsync(dest);
                     } else {
                         plugin.getAtomicTransferEngine().initiateAtomicTransfer(traveler, dest, pkt.sourceShard());
@@ -643,10 +768,6 @@ public final class ClusterSocialAndCommands implements Listener {
             }
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Cross-Shard Global Chat, /msg, /r, /near
-    // -------------------------------------------------------------------------
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onGlobalChat(AsyncChatEvent event) {
@@ -712,7 +833,7 @@ public final class ClusterSocialAndCommands implements Listener {
         } catch (Exception ex) {
             return;
         }
-        if (pkt == null || plugin.getShardId().equals(pkt.sourceShard())) {
+        if (pkt == null || plugin.getShardId().equalsIgnoreCase(pkt.sourceShard())) {
             return;
         }
 
