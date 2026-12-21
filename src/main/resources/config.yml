@@ -1,0 +1,110 @@
+# ==============================================================================
+# GlotianCore Spatial Sharding Configuration
+# ==============================================================================
+
+shard:
+  # Unique Velocity backend server ID for THIS instance (shard-1, shard-2, shard-3, shard-4)
+  id: "shard-1"
+  display-name: "Shard #1 (Central)"
+  max-players: 200
+  # Expected world seed across all shards (logs SEVERE mismatch warning on startup)
+  expected-seed: 0
+
+redis:
+  host: "127.0.0.1"
+  port: 6379
+  password: ""
+  database: 0
+  ssl: false
+  timeout-ms: 2500
+
+balancer:
+  # Automatically transfer fresh joins to the healthiest lowest-population shard
+  auto-balance-on-join: true
+  only-new-players: true
+  min-imbalance-threshold: 2
+  heartbeat-interval-ms: 500
+  heartbeat-ttl-seconds: 3
+
+combat:
+  tag-duration-seconds: 15
+  pushback-strength: 0.65
+
+seam:
+  render-distance-blocks: 24.0
+  border-mirror-range-blocks: 256.0
+  ghost-mirror-range-blocks: 128.0
+  particle-green: "#00FF55"
+  particle-red: "#FF2222"
+  container-lock-distance: 4.0
+
+# 25,000 x 25,000 Multi-Dimension Spatial Grid
+# Overworld & End use 1:1 coordinates; Nether uses 1:8 scaled coordinates.
+# Seams sit cleanly at +/-12500 (Overworld/End) and +/-1562.5 (Nether).
+grid:
+  auto-scale-nether: true
+  nether-ratio: 8.0
+  worlds:
+    world:
+      shard-1:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-2:
+        minX: 12500.0
+        maxX: 37500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-3:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: 12500.0
+        maxZ: 37500.0
+      shard-4:
+        minX: 12500.0
+        maxX: 37500.0
+        minZ: 12500.0
+        maxZ: 37500.0
+    world_nether:
+      shard-1:
+        minX: -1562.5
+        maxX: 1562.5
+        minZ: -1562.5
+        maxZ: 1562.5
+      shard-2:
+        minX: 1562.5
+        maxX: 4687.5
+        minZ: -1562.5
+        maxZ: 1562.5
+      shard-3:
+        minX: -1562.5
+        maxX: 1562.5
+        minZ: 1562.5
+        maxZ: 4687.5
+      shard-4:
+        minX: 1562.5
+        maxX: 4687.5
+        minZ: 1562.5
+        maxZ: 4687.5
+    world_the_end:
+      shard-1:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-2:
+        minX: 12500.0
+        maxX: 37500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-3:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: 12500.0
+        maxZ: 37500.0
+      shard-4:
+        minX: 12500.0
+        maxX: 37500.0
+        minZ: 12500.0
+        maxZ: 37500.0
