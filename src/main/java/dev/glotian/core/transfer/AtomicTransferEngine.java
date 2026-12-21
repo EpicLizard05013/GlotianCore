@@ -21,6 +21,7 @@ import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.util.Vector;
 import org.spigotmc.event.player.PlayerSpawnLocationEvent;
 
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -31,12 +32,12 @@ public final class AtomicTransferEngine implements Listener {
 
     public static final String LOCK_KEY_PREFIX = "shard:lock:";
     public static final String TRANSFER_KEY_PREFIX = "shard:transfer:";
-    private static final long LOCK_TTL_MS = 4000L;
-    private static final long TRANSFER_TTL_SECONDS = 6L;
+    private static final long LOCK_TTL_MS = 6000L;
+    private static final long TRANSFER_TTL_SECONDS = 12L;
 
     private final GlotianCorePlugin plugin;
     private final Set<UUID> activeTransfers = ConcurrentHashMap.newKeySet();
-    private final Set<UUID> spawnRestoredThisSession = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, PlayerStateSerializer.TransferSnapshot> pendingArrivalSnapshots = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> postTransferGraceMs = new ConcurrentHashMap<>();
 
     public AtomicTransferEngine(GlotianCorePlugin plugin) {
@@ -49,7 +50,7 @@ public final class AtomicTransferEngine implements Listener {
 
     public void shutdown() {
         activeTransfers.clear();
-        spawnRestoredThisSession.clear();
+        pendingArrivalSnapshots.clear();
         postTransferGraceMs.clear();
     }
 
@@ -64,7 +65,7 @@ public final class AtomicTransferEngine implements Listener {
         if (to == null || from.getWorld() == null || to.getWorld() == null) {
             return;
         }
-        if (from.getX() == to.getX() && from.getZ() == to.getZ()) {
+        if (from.getBlockX() == to.getBlockX() && from.getBlockY() == to.getBlockY() && from.getBlockZ() == to.getBlockZ()) {
             return;
         }
 
@@ -76,9 +77,9 @@ public final class AtomicTransferEngine implements Listener {
             return;
         }
 
-        Long graceUntil = postTransferGraceMs.get(uuid);
-        if (graceUntil != null) {
-            if (System.currentTimeMillis() < graceUntil) {
+        Long grace = postTransferGraceMs.get(uuid);
+        if (grace != null) {
+            if (System.currentTimeMillis() < grace) {
                 return;
             }
             postTransferGraceMs.remove(uuid);
@@ -89,7 +90,6 @@ public final class AtomicTransferEngine implements Listener {
             return;
         }
 
-        // Delegate boundary combat/offline/full check to SeamBoundaryEngine
         if (plugin.getSeamBoundaryEngine().shouldBlockSeamCrossing(player, to)) {
             event.setCancelled(true);
             plugin.getSeamBoundaryEngine().applyRedWallPushback(player, from);
@@ -97,11 +97,19 @@ public final class AtomicTransferEngine implements Listener {
         }
 
         String targetShard = grid.resolveTargetShard(to);
-        if (targetShard.equals(plugin.getShardId())) {
+        if (targetShard.equalsIgnoreCase(plugin.getShardId())) {
             return;
         }
 
-        initiateAtomicTransfer(player, to, targetShard);
+        // Project coordinate 2.5 blocks FORWARD into destination shard so player never lands on the seam
+        Location projected = to.clone();
+        Vector direction = to.toVector().subtract(from.toVector()).normalize();
+        if (Double.isNaN(direction.getX()) || direction.lengthSquared() < 0.001) {
+            direction = player.getLocation().getDirection().setY(0).normalize();
+        }
+        projected.add(direction.multiply(2.5));
+
+        initiateAtomicTransfer(player, projected, targetShard.toLowerCase(Locale.ROOT));
     }
 
     public void initiateAtomicTransfer(Player player, Location targetLocation, String targetShard) {
@@ -129,17 +137,17 @@ public final class AtomicTransferEngine implements Listener {
                 .set(lockKey, targetShard, SetArgs.Builder.nx().px(LOCK_TTL_MS))
                 .thenCompose(lockResult -> {
                     if (!"OK".equalsIgnoreCase(lockResult)) {
-                        throw new IllegalStateException("Redis lock already held for " + uuid);
+                        throw new IllegalStateException("Redis handoff lock held for " + uuid);
                     }
                     return plugin.getRedisAsync().setex(transferKey, TRANSFER_TTL_SECONDS, encodedPayload);
                 })
                 .whenComplete((setExResult, error) -> {
                     if (error != null) {
-                        plugin.getLogger().log(Level.WARNING, "Atomic transfer aborted for " + player.getName() + ": " + error.getMessage());
+                        plugin.getLogger().log(Level.WARNING, "Transfer aborted for " + player.getName() + ": " + error.getMessage());
                         player.getScheduler().run(plugin, task -> {
                             activeTransfers.remove(uuid);
                             player.sendMessage(plugin.parseMiniMessage(
-                                    "<#FF2222>" + GlotianCorePlugin.toSmallCaps("Shard handoff lock busy — please retry crossing.")
+                                    "<#FF2222>" + GlotianCorePlugin.toSmallCaps("Border lock busy — please retry crossing.")
                             ));
                         }, null);
                         return;
@@ -156,7 +164,7 @@ public final class AtomicTransferEngine implements Listener {
                             vehicle.remove();
                         }
 
-                        // Clear local inventory right before Velocity handoff to guarantee zero dupe
+                        // Wipe inventory on old shard before handoff to guarantee 0-dupe
                         player.getInventory().clear();
                         player.getEnderChest().clear();
                         player.updateInventory();
@@ -166,18 +174,17 @@ public final class AtomicTransferEngine implements Listener {
                 });
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onPlayerSpawnLocation(PlayerSpawnLocationEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
         String transferKey = TRANSFER_KEY_PREFIX + uuid;
-        String lockKey = LOCK_KEY_PREFIX + uuid;
 
         String rawPayload = null;
         try {
             rawPayload = plugin.getRedisSync().getdel(transferKey);
         } catch (Exception ex) {
-            plugin.getLogger().log(Level.SEVERE, "Failed Redis GETDEL during spawn for " + player.getName(), ex);
+            plugin.getLogger().log(Level.SEVERE, "Failed Redis GETDEL for " + player.getName(), ex);
         }
 
         if (rawPayload == null || rawPayload.isEmpty()) {
@@ -197,89 +204,100 @@ public final class AtomicTransferEngine implements Listener {
             targetWorld = Bukkit.getWorlds().getFirst();
         }
 
-        Location spawnLoc = new Location(
+        // Clamp securely inside this shard's borders
+        double clampedX = snapshot.x();
+        double clampedZ = snapshot.z();
+        Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(targetWorld.getName());
+        if (ownRegion.isPresent()) {
+            GridManager.GridRegion r = ownRegion.get();
+            if (clampedX <= r.minX()) clampedX = r.minX() + 3.0;
+            else if (clampedX >= r.maxX()) clampedX = r.maxX() - 3.0;
+
+            if (clampedZ <= r.minZ()) clampedZ = r.minZ() + 3.0;
+            else if (clampedZ >= r.maxZ()) clampedZ = r.maxZ() - 3.0;
+        }
+
+        Location targetLocation = new Location(
                 targetWorld,
+                clampedX,
+                snapshot.y(),
+                clampedZ,
+                snapshot.yaw(),
+                snapshot.pitch()
+        );
+
+        event.setSpawnLocation(targetLocation);
+        pendingArrivalSnapshots.put(uuid, snapshot);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPlayerJoin(PlayerJoinEvent event) {
+        Player player = event.getPlayer();
+        UUID uuid = player.getUniqueId();
+
+        PlayerStateSerializer.TransferSnapshot snapshot = pendingArrivalSnapshots.remove(uuid);
+        if (snapshot == null) {
+            return;
+        }
+
+        World world = Bukkit.getWorld(snapshot.worldName());
+        if (world == null) world = Bukkit.getWorlds().getFirst();
+
+        Location exactLoc = new Location(
+                world,
                 snapshot.x(),
                 snapshot.y(),
                 snapshot.z(),
                 snapshot.yaw(),
                 snapshot.pitch()
         );
-        event.setSpawnLocation(spawnLoc);
 
+        // Clamp inside shard bounds
+        Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(world.getName());
+        if (ownRegion.isPresent()) {
+            GridManager.GridRegion r = ownRegion.get();
+            if (exactLoc.getX() <= r.minX()) exactLoc.setX(r.minX() + 3.0);
+            else if (exactLoc.getX() >= r.maxX()) exactLoc.setX(r.maxX() - 3.0);
+
+            if (exactLoc.getZ() <= r.minZ()) exactLoc.setZ(r.minZ() + 3.0);
+            else if (exactLoc.getZ() >= r.maxZ()) exactLoc.setZ(r.maxZ() - 3.0);
+        }
+
+        // Apply inventory, health, potion effects
         plugin.getStateSerializer().applyImmediatePlayerState(player, snapshot);
-        spawnRestoredThisSession.add(uuid);
-        postTransferGraceMs.put(uuid, System.currentTimeMillis() + 500L);
 
-        // Respawn serialized mount on the target chunk's RegionScheduler
-        if (snapshot.mountNbt() != null && !snapshot.mountNbt().isEmpty()) {
-            Bukkit.getRegionScheduler().runDelayed(plugin, spawnLoc, regionTask -> {
-                Entity mount = plugin.getStateSerializer().respawnMount(spawnLoc, snapshot);
-                if (mount != null && player.isOnline()) {
-                    mount.addPassenger(player);
+        // Immunity against seam boundary collision for 3.5 seconds
+        postTransferGraceMs.put(uuid, System.currentTimeMillis() + 3500L);
+
+        // Folia Regional Scheduler: Load chunk at 25k coordinates and teleport player there (Fixes 0, 0 bug)
+        final Location finalDest = exactLoc;
+        Bukkit.getRegionScheduler().run(plugin, finalDest, regionTask -> {
+            player.teleportAsync(finalDest).thenAccept(success -> {
+                // Respawn vehicle if present
+                if (snapshot.mountNbt() != null && !snapshot.mountNbt().isEmpty()) {
+                    Entity mount = plugin.getStateSerializer().respawnMount(finalDest, snapshot);
+                    if (mount != null && player.isOnline()) {
+                        mount.addPassenger(player);
+                    }
                 }
-            }, 2L);
-        }
 
-        // Reapply exact momentum and Elytra glide 1 tick later on the player's EntityScheduler
-        player.getScheduler().runDelayed(plugin, entityTask -> {
-            if (!player.isOnline()) {
-                return;
-            }
-            player.setFallDistance(snapshot.fallDistance());
-            player.setVelocity(new Vector(snapshot.vx(), snapshot.vy(), snapshot.vz()));
-            if (snapshot.gliding()) {
-                player.setGliding(true);
-            }
-            if (snapshot.sprinting()) {
-                player.setSprinting(true);
-            }
-            if (snapshot.flying() && player.getAllowFlight()) {
-                player.setFlying(true);
-            }
-            plugin.getRedisAsync().del(lockKey);
-        }, null, 1L);
-    }
+                // Reapply physics on EntityScheduler
+                player.getScheduler().runDelayed(plugin, entityTask -> {
+                    if (!player.isOnline()) return;
 
-    @EventHandler(priority = EventPriority.HIGH)
-    public void onInitialJoinAutoBalance(PlayerJoinEvent event) {
-        Player player = event.getPlayer();
-        UUID uuid = player.getUniqueId();
+                    player.setFallDistance(0.0f);
+                    // Prevent vertical rocket bounce
+                    double vy = Math.max(-0.8, Math.min(0.2, snapshot.vy()));
+                    player.setVelocity(new Vector(snapshot.vx(), vy, snapshot.vz()));
 
-        if (spawnRestoredThisSession.remove(uuid)) {
-            return;
-        }
+                    if (snapshot.gliding()) player.setGliding(true);
+                    if (snapshot.sprinting()) player.setSprinting(true);
 
-        if (!plugin.getConfig().getBoolean("balancer.auto-balance-on-join", true)) {
-            return;
-        }
-        if (plugin.getConfig().getBoolean("balancer.only-new-players", true) && player.hasPlayedBefore()) {
-            return;
-        }
-
-        Optional<String> bestOpt = plugin.getGridManager().selectBestHealthyShard();
-        if (bestOpt.isEmpty()) {
-            return;
-        }
-
-        String bestShard = bestOpt.get();
-        if (bestShard.equals(plugin.getShardId())) {
-            return;
-        }
-
-        var statuses = plugin.getGridManager().getShardStatuses();
-        var bestStatus = statuses.get(bestShard);
-        int localCount = plugin.getGridManager().getLocalPlayerCount();
-        int threshold = plugin.getConfig().getInt("balancer.min-imbalance-threshold", 2);
-
-        if (bestStatus != null && (localCount - bestStatus.playerCount()) >= threshold) {
-            Location targetLoc = player.getLocation().clone();
-            player.getScheduler().runDelayed(plugin, task -> {
-                if (player.isOnline()) {
-                    initiateAtomicTransfer(player, targetLoc, bestShard);
-                }
-            }, null, 2L);
-        }
+                    // Release Redis lock
+                    plugin.getRedisAsync().del(LOCK_KEY_PREFIX + uuid);
+                }, null, 1L);
+            });
+        });
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -314,7 +332,7 @@ public final class AtomicTransferEngine implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
         activeTransfers.remove(uuid);
-        spawnRestoredThisSession.remove(uuid);
+        pendingArrivalSnapshots.remove(uuid);
         postTransferGraceMs.remove(uuid);
     }
 }
