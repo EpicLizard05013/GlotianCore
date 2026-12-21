@@ -50,7 +50,7 @@ public final class ClusterSocialAndCommands implements Listener {
     }
 
     private void registerCommands() {
-        // Pure Cluster Engine Admin Tool: /glotian, /goliath, /goltian
+
         plugin.registerCommand(new GlotianCommand("glotian", "GlotianCore cluster manager", List.of("goliath", "goltian"), "glotian.admin", (sender, label, args) -> {
             if (args.length > 0) {
                 String sub = args[0].toLowerCase(Locale.ROOT);
