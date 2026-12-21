@@ -12,31 +12,13 @@ dependencies:
     packetevents:
       load: BEFORE
       required: true
-    Vault:
-      load: BEFORE
-      required: false
-    LuckPerms:
-      load: BEFORE
-      required: false
 
 permissions:
   glotian.admin:
-    description: Full administrative access to GlotianCore commands and cross-shard teleportation
+    description: Full administrative access to GlotianCore cluster commands
     default: op
   glotian.shards.gui:
     description: Access to /shard and /shards cluster GUI
-    default: true
-  glotian.tpa:
-    description: Access to cross-shard /tpa, /tpahere, and /tpaccept
-    default: true
-  glotian.tp:
-    description: Access to cross-shard admin /tp
-    default: op
-  glotian.msg:
-    description: Access to cross-shard /msg and /r
-    default: true
-  glotian.near:
-    description: Access to cross-shard /near
     default: true
   glotian.debug:
     description: Toggle live Glotian spatial debug HUD
