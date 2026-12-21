@@ -260,7 +260,6 @@ public final class GridManager implements Listener {
             plugin.getRedisSync().setex(selfKey, ttlSec, selfJson);
             plugin.setRedisPingMs(Math.max(1L, (System.nanoTime() - pingStart) / 1_000_000L));
 
-            // Pull heartbeats AND maintenance flags for all shards with a single Redis round trip
             List<String> keys = new ArrayList<>(configuredShardIds.size() * 2);
             for (String id : configuredShardIds) {
                 keys.add(HEARTBEAT_KEY_PREFIX + id);
@@ -341,7 +340,7 @@ public final class GridManager implements Listener {
             return cached;
         }
         WorldGrid built = buildWorldGrid(key);
-        // Do not cache a guess made before the world finished loading
+
         if (Bukkit.getWorld(key) != null) {
             worldGridCache.put(key, built);
         }
@@ -550,7 +549,7 @@ public final class GridManager implements Listener {
             return false;
         }
         WorldGrid grid = worldGrid(to.getWorld().getName());
-        // Fast path: the destination is still inside our own area, so nothing is crossed
+
         if (grid.own() != null && grid.own().contains(to.getX(), to.getZ())) {
             return false;
         }
