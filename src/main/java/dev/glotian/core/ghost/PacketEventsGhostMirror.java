@@ -535,7 +535,7 @@ public final class PacketEventsGhostMirror implements Listener {
                         new Equipment(EquipmentSlot.MAIN_HAND, toPeItem(items, 0)),
                         new Equipment(EquipmentSlot.OFF_HAND, toPeItem(items, 1)),
                         new Equipment(EquipmentSlot.HELMET, toPeItem(items, 2)),
-                        new Equipment(EquipmentSlot.CHEST, toPeItem(items, 3)),
+                        new Equipment(EquipmentSlot.CHEST_PLATE, toPeItem(items, 3)),
                         new Equipment(EquipmentSlot.LEGGINGS, toPeItem(items, 4)),
                         new Equipment(EquipmentSlot.BOOTS, toPeItem(items, 5))
                 );
