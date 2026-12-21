@@ -18,6 +18,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -29,6 +30,7 @@ import java.util.logging.Level;
 public final class GridManager implements Listener {
 
     public static final String HEARTBEAT_KEY_PREFIX = "shard:heartbeat:";
+    public static final String MAINTENANCE_KEY_PREFIX = "shard:maintenance:";
 
     public record GridRegion(
             String shardId,
@@ -75,7 +77,7 @@ public final class GridManager implements Listener {
             long timestampMs
     ) {
         public boolean isHealthy(long nowMs, long ttlMs) {
-            return online && (nowMs - timestampMs) <= ttlMs;
+            return online && (nowMs - timestampMs) <= (ttlMs + 4000L);
         }
 
         public boolean isFull() {
@@ -100,6 +102,7 @@ public final class GridManager implements Listener {
     private final Map<String, List<GridRegion>> regionsByWorld = new HashMap<>();
     private final Set<String> configuredShardIds = new LinkedHashSet<>();
     private final ConcurrentHashMap<String, ShardHeartbeat> shardStatuses = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Boolean> maintenanceModes = new ConcurrentHashMap<>();
     private final AtomicInteger localPlayerCount = new AtomicInteger(0);
 
     private boolean autoScaleNether;
@@ -114,7 +117,7 @@ public final class GridManager implements Listener {
         loadGridConfig();
     }
 
-    public void loadGridConfig() {
+    public synchronized void loadGridConfig() {
         regionsByWorld.clear();
         configuredShardIds.clear();
 
@@ -122,7 +125,7 @@ public final class GridManager implements Listener {
         this.autoScaleNether = cfg.getBoolean("grid.auto-scale-nether", true);
         this.netherRatio = cfg.getDouble("grid.nether-ratio", 8.0);
         this.heartbeatIntervalMs = cfg.getLong("balancer.heartbeat-interval-ms", 500L);
-        this.heartbeatTtlMs = cfg.getLong("balancer.heartbeat-ttl-seconds", 3L) * 1000L;
+        this.heartbeatTtlMs = Math.max(6000L, cfg.getLong("balancer.heartbeat-ttl-seconds", 6L) * 1000L);
         this.maxPlayers = cfg.getInt("shard.max-players", 200);
 
         ConfigurationSection worldsSection = cfg.getConfigurationSection("grid.worlds");
@@ -132,12 +135,13 @@ public final class GridManager implements Listener {
                 if (worldSec == null) continue;
 
                 List<GridRegion> list = new ArrayList<>();
-                for (String shardId : worldSec.getKeys(false)) {
-                    ConfigurationSection box = worldSec.getConfigurationSection(shardId);
+                for (String shardKey : worldSec.getKeys(false)) {
+                    ConfigurationSection box = worldSec.getConfigurationSection(shardKey);
                     if (box == null) continue;
 
+                    String normalizedShardId = shardKey.trim().toLowerCase(Locale.ROOT);
                     GridRegion region = new GridRegion(
-                            shardId,
+                            normalizedShardId,
                             worldName,
                             box.getDouble("minX"),
                             box.getDouble("maxX"),
@@ -145,22 +149,26 @@ public final class GridManager implements Listener {
                             box.getDouble("maxZ")
                     );
                     list.add(region);
-                    configuredShardIds.add(shardId);
+                    configuredShardIds.add(normalizedShardId);
                 }
-                regionsByWorld.put(worldName, Collections.unmodifiableList(list));
+                regionsByWorld.put(worldName.toLowerCase(Locale.ROOT), Collections.unmodifiableList(list));
             }
         }
-        configuredShardIds.add(plugin.getShardId());
+        configuredShardIds.add(plugin.getShardId().toLowerCase(Locale.ROOT));
     }
 
     public void start() {
         this.localPlayerCount.set(Bukkit.getOnlinePlayers().size());
         Bukkit.getPluginManager().registerEvents(this, plugin);
 
+        if (this.heartbeatTask != null) {
+            this.heartbeatTask.cancel();
+        }
+
         this.heartbeatTask = Bukkit.getAsyncScheduler().runAtFixedRate(
                 plugin,
                 task -> publishAndRefreshHeartbeats(),
-                50L,
+                100L,
                 heartbeatIntervalMs,
                 TimeUnit.MILLISECONDS
         );
@@ -183,7 +191,7 @@ public final class GridManager implements Listener {
                     System.currentTimeMillis()
             );
             plugin.getRedisSync().setex(
-                    HEARTBEAT_KEY_PREFIX + plugin.getShardId(),
+                    HEARTBEAT_KEY_PREFIX + plugin.getShardId().toLowerCase(Locale.ROOT),
                     1,
                     plugin.getGson().toJson(offline)
             );
@@ -211,8 +219,9 @@ public final class GridManager implements Listener {
             long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
             long maxMb = rt.maxMemory() / (1024L * 1024L);
 
+            String selfId = plugin.getShardId().toLowerCase(Locale.ROOT);
             ShardHeartbeat self = new ShardHeartbeat(
-                    plugin.getShardId(),
+                    selfId,
                     true,
                     localPlayerCount.get(),
                     maxPlayers,
@@ -222,29 +231,30 @@ public final class GridManager implements Listener {
                     maxMb,
                     now
             );
-            shardStatuses.put(plugin.getShardId(), self);
+            shardStatuses.put(selfId, self);
 
-            String selfKey = HEARTBEAT_KEY_PREFIX + plugin.getShardId();
+            String selfKey = HEARTBEAT_KEY_PREFIX + selfId;
             String selfJson = plugin.getGson().toJson(self);
-            long ttlSec = Math.max(1L, heartbeatTtlMs / 1000L);
+            long ttlSec = Math.max(6L, heartbeatTtlMs / 1000L);
 
             long pingStart = System.nanoTime();
             plugin.getRedisSync().setex(selfKey, ttlSec, selfJson);
             plugin.setRedisPingMs(Math.max(1L, (System.nanoTime() - pingStart) / 1_000_000L));
 
+            // Pull heartbeats and maintenance status for all shards
             List<String> keys = configuredShardIds.stream()
                     .map(id -> HEARTBEAT_KEY_PREFIX + id)
                     .toList();
             if (!keys.isEmpty()) {
                 var values = plugin.getRedisSync().mget(keys.toArray(String[]::new));
                 for (var kv : values) {
-                    String shard = kv.getKey().substring(HEARTBEAT_KEY_PREFIX.length());
+                    String shard = kv.getKey().substring(HEARTBEAT_KEY_PREFIX.length()).toLowerCase(Locale.ROOT);
                     if (kv.hasValue() && kv.getValue() != null) {
                         ShardHeartbeat parsed = plugin.getGson().fromJson(kv.getValue(), ShardHeartbeat.class);
                         if (parsed != null) {
                             shardStatuses.put(shard, parsed);
                         }
-                    } else if (!shard.equals(plugin.getShardId())) {
+                    } else if (!shard.equals(selfId)) {
                         shardStatuses.compute(shard, (k, existing) -> new ShardHeartbeat(
                                 shard,
                                 false,
@@ -259,6 +269,13 @@ public final class GridManager implements Listener {
                     }
                 }
             }
+
+            // Sync maintenance states
+            for (String shard : configuredShardIds) {
+                String maintVal = plugin.getRedisSync().get(MAINTENANCE_KEY_PREFIX + shard);
+                maintenanceModes.put(shard, "true".equalsIgnoreCase(maintVal));
+            }
+
         } catch (Exception ex) {
             plugin.getLogger().log(Level.WARNING, "Failed to publish/refresh shard heartbeats", ex);
         }
@@ -284,8 +301,17 @@ public final class GridManager implements Listener {
         return 5.0;
     }
 
+    public String normalizeWorldName(String rawWorldName) {
+        if (rawWorldName == null) return "world";
+        String lower = rawWorldName.toLowerCase(Locale.ROOT);
+        if (lower.contains("nether")) return "world_nether";
+        if (lower.contains("the_end") || lower.contains("end")) return "world_the_end";
+        return "world";
+    }
+
     public List<GridRegion> getRegionsForWorld(String worldName) {
-        List<GridRegion> direct = regionsByWorld.get(worldName);
+        String normalized = normalizeWorldName(worldName);
+        List<GridRegion> direct = regionsByWorld.get(normalized);
         if (direct != null && !direct.isEmpty()) {
             return direct;
         }
@@ -297,7 +323,7 @@ public final class GridManager implements Listener {
                 return overworld.stream()
                         .map(r -> new GridRegion(
                                 r.shardId(),
-                                worldName,
+                                normalized,
                                 r.minX() / netherRatio,
                                 r.maxX() / netherRatio,
                                 r.minZ() / netherRatio,
@@ -320,8 +346,9 @@ public final class GridManager implements Listener {
     }
 
     public Optional<GridRegion> getOwnRegion(String worldName) {
+        String self = plugin.getShardId().trim().toLowerCase(Locale.ROOT);
         for (GridRegion region : getRegionsForWorld(worldName)) {
-            if (region.shardId().equals(plugin.getShardId())) {
+            if (region.shardId().equalsIgnoreCase(self)) {
                 return Optional.of(region);
             }
         }
@@ -352,38 +379,65 @@ public final class GridManager implements Listener {
         long now = System.currentTimeMillis();
         return getRegionsForWorld(worldName).stream()
                 .filter(r -> {
-                    ShardHeartbeat status = shardStatuses.get(r.shardId());
+                    String sid = r.shardId().toLowerCase(Locale.ROOT);
+                    if (isMaintenance(sid)) return false;
+                    ShardHeartbeat status = shardStatuses.get(sid);
                     return status != null && status.isHealthy(now, heartbeatTtlMs) && !status.isFull();
                 })
                 .min(Comparator.comparingDouble((GridRegion r) -> r.distanceSquaredTo(x, z))
-                        .thenComparingInt(r -> shardStatuses.get(r.shardId()).playerCount()))
+                        .thenComparingInt(r -> shardStatuses.get(r.shardId().toLowerCase(Locale.ROOT)).playerCount()))
                 .map(GridRegion::shardId);
     }
 
     public Optional<String> selectBestHealthyShard() {
         long now = System.currentTimeMillis();
         return configuredShardIds.stream()
-                .map(shardStatuses::get)
-                .filter(s -> s != null && s.isHealthy(now, heartbeatTtlMs) && !s.isFull())
+                .map(id -> shardStatuses.get(id.toLowerCase(Locale.ROOT)))
+                .filter(s -> s != null && !isMaintenance(s.shardId()) && s.isHealthy(now, heartbeatTtlMs) && !s.isFull())
                 .min(Comparator.comparingInt(ShardHeartbeat::playerCount)
                         .thenComparingDouble(ShardHeartbeat::mspt))
                 .map(ShardHeartbeat::shardId);
     }
 
     public boolean isShardOnline(String shardId) {
-        if (shardId.equals(plugin.getShardId())) {
+        if (shardId == null) return false;
+        String sid = shardId.trim().toLowerCase(Locale.ROOT);
+        if (sid.equalsIgnoreCase(plugin.getShardId())) {
             return true;
         }
-        ShardHeartbeat hb = shardStatuses.get(shardId);
+        ShardHeartbeat hb = shardStatuses.get(sid);
         return hb != null && hb.isHealthy(System.currentTimeMillis(), heartbeatTtlMs);
     }
 
     public boolean isShardHealthyAndOpen(String shardId) {
-        if (shardId.equals(plugin.getShardId())) {
+        if (shardId == null) return false;
+        String sid = shardId.trim().toLowerCase(Locale.ROOT);
+        if (isMaintenance(sid)) {
+            return false;
+        }
+        if (sid.equalsIgnoreCase(plugin.getShardId())) {
             return localPlayerCount.get() < maxPlayers;
         }
-        ShardHeartbeat hb = shardStatuses.get(shardId);
+        ShardHeartbeat hb = shardStatuses.get(sid);
         return hb != null && hb.isHealthy(System.currentTimeMillis(), heartbeatTtlMs) && !hb.isFull();
+    }
+
+    public boolean isMaintenance(String shardId) {
+        if (shardId == null) return false;
+        return Boolean.TRUE.equals(maintenanceModes.get(shardId.trim().toLowerCase(Locale.ROOT)));
+    }
+
+    public boolean toggleMaintenance(String shardId) {
+        String sid = shardId.trim().toLowerCase(Locale.ROOT);
+        boolean current = isMaintenance(sid);
+        boolean newState = !current;
+        maintenanceModes.put(sid, newState);
+        if (newState) {
+            plugin.getRedisSync().set(MAINTENANCE_KEY_PREFIX + sid, "true");
+        } else {
+            plugin.getRedisSync().del(MAINTENANCE_KEY_PREFIX + sid);
+        }
+        return newState;
     }
 
     public SeamProbe probeNearestSeam(Location location) {
@@ -405,19 +459,20 @@ public final class GridManager implements Listener {
 
         List<GridRegion> all = getRegionsForWorld(worldName);
         for (GridRegion other : all) {
-            if (other.shardId().equals(own.shardId())) {
+            if (other.shardId().equalsIgnoreCase(own.shardId())) {
                 continue;
             }
-            // Check shared X seam (West or East)
-            if (z >= Math.max(own.minZ(), other.minZ()) - 24.0 && z <= Math.min(own.maxZ(), other.maxZ()) + 24.0) {
-                if (Math.abs(own.maxX() - other.minX()) < 0.01) {
+
+            // Shared X seam (East or West border)
+            if (z >= (Math.min(own.minZ(), other.minZ()) - 32.0) && z <= (Math.max(own.maxZ(), other.maxZ()) + 32.0)) {
+                if (Math.abs(own.maxX() - other.minX()) < 1.0) {
                     double dist = Math.abs(own.maxX() - x);
                     if (dist < bestDist) {
                         bestDist = dist;
                         bestProbe = new SeamProbe(true, other.shardId(), dist, SeamProbe.Axis.X, own.maxX(), -1.0);
                     }
                 }
-                if (Math.abs(own.minX() - other.maxX()) < 0.01) {
+                if (Math.abs(own.minX() - other.maxX()) < 1.0) {
                     double dist = Math.abs(x - own.minX());
                     if (dist < bestDist) {
                         bestDist = dist;
@@ -425,16 +480,17 @@ public final class GridManager implements Listener {
                     }
                 }
             }
-            // Check shared Z seam (North or South)
-            if (x >= Math.max(own.minX(), other.minX()) - 24.0 && x <= Math.min(own.maxX(), other.maxX()) + 24.0) {
-                if (Math.abs(own.maxZ() - other.minZ()) < 0.01) {
+
+            // Shared Z seam (South or North border)
+            if (x >= (Math.min(own.minX(), other.minX()) - 32.0) && x <= (Math.max(own.maxX(), other.maxX()) + 32.0)) {
+                if (Math.abs(own.maxZ() - other.minZ()) < 1.0) {
                     double dist = Math.abs(own.maxZ() - z);
                     if (dist < bestDist) {
                         bestDist = dist;
                         bestProbe = new SeamProbe(true, other.shardId(), dist, SeamProbe.Axis.Z, own.maxZ(), -1.0);
                     }
                 }
-                if (Math.abs(own.minZ() - other.maxZ()) < 0.01) {
+                if (Math.abs(own.minZ() - other.maxZ()) < 1.0) {
                     double dist = Math.abs(z - own.minZ());
                     if (dist < bestDist) {
                         bestDist = dist;
@@ -451,7 +507,7 @@ public final class GridManager implements Listener {
             return false;
         }
         Optional<GridRegion> dest = getRegionAt(to.getWorld().getName(), to.getX(), to.getZ());
-        return dest.isPresent() && !dest.get().shardId().equals(plugin.getShardId());
+        return dest.isPresent() && !dest.get().shardId().equalsIgnoreCase(plugin.getShardId());
     }
 
     public Map<String, ShardHeartbeat> getShardStatuses() {
