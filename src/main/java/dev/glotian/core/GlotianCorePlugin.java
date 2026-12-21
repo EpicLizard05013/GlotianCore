@@ -38,8 +38,6 @@ public final class GlotianCorePlugin extends JavaPlugin {
     public static final String CHANNEL_BUNGEECORD = "BungeeCord";
     public static final String PUBSUB_BLOCKS = "glotian:blocks";
     public static final String PUBSUB_GHOSTS = "glotian:ghosts";
-    public static final String PUBSUB_SOCIAL = "glotian:social";
-    public static final String PUBSUB_TPA = "glotian:tpa";
 
     private static final Map<Character, Character> SMALL_CAPS_MAP = Map.ofEntries(
             Map.entry('a', 'ᴀ'), Map.entry('b', 'ʙ'), Map.entry('c', 'ᴄ'),
@@ -210,23 +208,13 @@ public final class GlotianCorePlugin extends JavaPlugin {
                             packetEventsGhostMirror.handleIncomingGhostPacket(message);
                         }
                     }
-                    case PUBSUB_SOCIAL -> {
-                        if (clusterSocialAndCommands != null) {
-                            clusterSocialAndCommands.handleIncomingSocial(message);
-                        }
-                    }
-                    case PUBSUB_TPA -> {
-                        if (clusterSocialAndCommands != null) {
-                            clusterSocialAndCommands.handleIncomingTpa(message);
-                        }
-                    }
                     default -> {
                     }
                 }
             }
         });
 
-        pubSubConnection.async().subscribe(PUBSUB_BLOCKS, PUBSUB_GHOSTS, PUBSUB_SOCIAL, PUBSUB_TPA);
+        pubSubConnection.async().subscribe(PUBSUB_BLOCKS, PUBSUB_GHOSTS);
     }
 
     private void verifyWorldSeeds() {
