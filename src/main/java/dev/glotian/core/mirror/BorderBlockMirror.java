@@ -56,9 +56,7 @@ public final class BorderBlockMirror implements Listener {
     public void shutdown() {
     }
 
-    /**
-     * Checks if a block's coordinates strictly belong to this server's shard jurisdiction.
-     */
+
     public boolean isBlockInsideOwnShard(Location loc) {
         if (loc == null || loc.getWorld() == null) {
             return false;
@@ -75,10 +73,6 @@ public final class BorderBlockMirror implements Listener {
         return probe.nearSeam() && probe.distanceToSeam() <= mirrorRange;
     }
 
-    // -------------------------------------------------------------------------
-    // ANTI-EXPLOIT: Block Breaking / Placing Across Seams
-    // -------------------------------------------------------------------------
-
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onBlockBreakAcrossSeam(BlockBreakEvent event) {
         Block block = event.getBlock();
@@ -91,7 +85,7 @@ public final class BorderBlockMirror implements Listener {
             return;
         }
 
-        // If it's valid and inside our shard, publish to mirror
+
         if (isWithinBorderMirrorRange(block.getLocation())) {
             publishSingle(block.getLocation(), Material.AIR.createBlockData().getAsString());
         }
@@ -131,13 +125,11 @@ public final class BorderBlockMirror implements Listener {
             return;
         }
 
-        // Prevent interacting with chests/doors/anchors or placing buckets across the seam
         if (!isBlockInsideOwnShard(clicked.getLocation())) {
             event.setCancelled(true);
             return;
         }
 
-        // Prevent placing against a border block where the placed block ends up across the border
         if (event.getAction() == Action.RIGHT_CLICK_BLOCK && event.getBlockFace() != null) {
             Block placedTarget = clicked.getRelative(event.getBlockFace());
             if (!isBlockInsideOwnShard(placedTarget.getLocation())) {
@@ -146,9 +138,6 @@ public final class BorderBlockMirror implements Listener {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Environmental & Explosion Seam Mirroring
-    // -------------------------------------------------------------------------
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockBurn(BlockBurnEvent event) {
@@ -177,7 +166,7 @@ public final class BorderBlockMirror implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockFromTo(BlockFromToEvent event) {
         Block toBlock = event.getToBlock();
-        // Disallow fluid flow from crossing over into neighbor shard bounds
+  
         if (!isBlockInsideOwnShard(toBlock.getLocation())) {
             event.setCancelled(true);
             return;
@@ -267,7 +256,6 @@ public final class BorderBlockMirror implements Listener {
                 continue;
             }
 
-            // Folia Region Scheduler: update the mirrored buffer blocks on the neighboring shard thread
             Bukkit.getRegionScheduler().run(plugin, targetLoc, scheduledTask -> {
                 try {
                     BlockData data = Bukkit.createBlockData(change.blockData());
