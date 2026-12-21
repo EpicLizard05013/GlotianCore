@@ -9,7 +9,7 @@ import com.github.retrooper.packetevents.protocol.player.DiggingAction;
 import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerBlockPlacement;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerDigging;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerAcknowledgeBlockChange;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerAcknowledgeBlockChanges;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockChange;
 import dev.glotian.core.GlotianCorePlugin;
 import dev.glotian.core.grid.GridManager;
@@ -59,15 +59,15 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
 
                 Vector3i pos = dig.getBlockPosition();
                 if (isOutsideOwnShard(player.getWorld(), pos.getX(), pos.getZ())) {
-                    // Drop packet at network level: server logic never sees digging
+                    // Drop packet at network level so Folia never sees digging
                     event.setCancelled(true);
 
                     // Acknowledge sequence to silence client prediction
-                    WrapperPlayServerAcknowledgeBlockChange ack =
-                            new WrapperPlayServerAcknowledgeBlockChange(dig.getSequence());
+                    WrapperPlayServerAcknowledgeBlockChanges ack =
+                            new WrapperPlayServerAcknowledgeBlockChanges(dig.getSequence());
                     PacketEvents.getAPI().getPlayerManager().sendPacket(player, ack);
 
-                    // Resend exact block state so client immediately stops animation
+                    // Resend exact block state to cancel break animation immediately
                     resyncBlockToClient(player, pos);
                 }
             }
@@ -81,7 +81,6 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
             WrapperPlayClientPlayerBlockPlacement place = new WrapperPlayClientPlayerBlockPlacement(event);
             Vector3i pos = place.getBlockPosition();
 
-            // Calculate where the placed block would end up based on face clicked
             int targetX = pos.getX();
             int targetZ = pos.getZ();
             int targetY = pos.getY();
@@ -101,8 +100,8 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
 
                 event.setCancelled(true);
 
-                WrapperPlayServerAcknowledgeBlockChange ack =
-                        new WrapperPlayServerAcknowledgeBlockChange(place.getSequence());
+                WrapperPlayServerAcknowledgeBlockChanges ack =
+                        new WrapperPlayServerAcknowledgeBlockChanges(place.getSequence());
                 PacketEvents.getAPI().getPlayerManager().sendPacket(player, ack);
 
                 resyncBlockToClient(player, pos);
