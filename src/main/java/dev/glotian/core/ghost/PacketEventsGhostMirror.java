@@ -30,7 +30,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventHandler;
@@ -520,10 +519,11 @@ public final class PacketEventsGhostMirror implements Listener {
         else if (s.swimming()) pose = EntityPose.SWIMMING;
         else if (s.sneaking()) pose = EntityPose.CROUCHING;
 
-        List<EntityData<?>> metadata = List.of(
-                new EntityData<>(0, EntityDataTypes.BYTE, flags),
-                new EntityData<>(6, EntityDataTypes.ENTITY_POSE, pose),
-                new EntityData<>(17, EntityDataTypes.BYTE, (byte) 0x7F)
+        // PacketEvents 2.7.0 EntityData is non-generic: (int index, EntityDataType<?> type, Object value)
+        List<EntityData> metadata = List.of(
+                new EntityData(0, EntityDataTypes.BYTE, flags),
+                new EntityData(6, EntityDataTypes.ENTITY_POSE, pose),
+                new EntityData(17, EntityDataTypes.BYTE, (byte) 0x7F)
         );
         pm.sendPacket(viewer, new WrapperPlayServerEntityMetadata(ghost.syntheticEntityId, metadata));
 
@@ -535,7 +535,7 @@ public final class PacketEventsGhostMirror implements Listener {
                         new Equipment(EquipmentSlot.MAIN_HAND, toPeItem(items, 0)),
                         new Equipment(EquipmentSlot.OFF_HAND, toPeItem(items, 1)),
                         new Equipment(EquipmentSlot.HELMET, toPeItem(items, 2)),
-                        new Equipment(EquipmentSlot.CHESTPLATE, toPeItem(items, 3)),
+                        new Equipment(EquipmentSlot.CHEST, toPeItem(items, 3)),
                         new Equipment(EquipmentSlot.LEGGINGS, toPeItem(items, 4)),
                         new Equipment(EquipmentSlot.BOOTS, toPeItem(items, 5))
                 );
