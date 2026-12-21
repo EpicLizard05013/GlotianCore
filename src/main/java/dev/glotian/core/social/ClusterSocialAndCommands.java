@@ -329,16 +329,16 @@ public final class ClusterSocialAndCommands implements Listener {
                 return true;
             }
             try {
-                int val = Integer.parseInt(args[0]);
-                val = Math.max(1, Math.min(10, val));
-                float spd = val / 10.0f;
+                int parsed = Integer.parseInt(args[0]);
+                final int finalVal = Math.max(1, Math.min(10, parsed));
+                final float spd = finalVal / 10.0f;
                 player.getScheduler().run(plugin, task -> {
                     if (player.isFlying()) {
                         player.setFlySpeed(spd);
-                        player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Fly speed set to ") + val));
+                        player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Fly speed set to ") + finalVal));
                     } else {
                         player.setWalkSpeed(spd);
-                        player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Walk speed set to ") + val));
+                        player.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Walk speed set to ") + finalVal));
                     }
                 }, null);
             } catch (NumberFormatException ex) {
