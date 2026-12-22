@@ -1,5 +1,7 @@
 package dev.glotian.core;
 
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.manager.server.ServerVersion;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import dev.glotian.core.ghost.PacketEventsGhostMirror;
@@ -58,6 +60,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
     private final AtomicLong redisPingMs = new AtomicLong(0L);
 
     private String shardId;
+    private volatile boolean packetEventsReady;
     private RedisClient redisClient;
     private StatefulRedisConnection<String, String> redisConnection;
     private StatefulRedisPubSubConnection<String, String> pubSubConnection;
@@ -85,6 +88,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
             return;
         }
 
+        this.packetEventsReady = checkPacketEventsReady();
         verifyWorldSeeds();
 
         this.gridManager = new GridManager(this);
@@ -98,7 +102,9 @@ public final class GlotianCorePlugin extends JavaPlugin {
 
         this.gridManager.start();
         this.seamBoundaryEngine.start();
-        this.seamPacketInterceptor.register();
+        if (this.packetEventsReady) {
+            this.seamPacketInterceptor.register();
+        }
         this.atomicTransferEngine.start();
         this.borderBlockMirror.start();
         this.packetEventsGhostMirror.start();
@@ -110,7 +116,8 @@ public final class GlotianCorePlugin extends JavaPlugin {
         getServer().getPluginManager().registerEvents(updateChecker, this);
         this.updateChecker.start();
 
-        getLogger().info("GlotianCore enabled on shard '" + shardId + "' with Folia packet interception.");
+        getLogger().info("GlotianCore enabled on shard '" + shardId + "' (PacketEvents: "
+                + (packetEventsReady ? "ACTIVE" : "DEGRADED") + ").");
     }
 
     @Override
@@ -118,7 +125,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
         if (updateChecker != null) {
             updateChecker.shutdown();
         }
-        if (seamPacketInterceptor != null) {
+        if (seamPacketInterceptor != null && packetEventsReady) {
             seamPacketInterceptor.unregister();
         }
         if (clusterSocialAndCommands != null) {
@@ -164,6 +171,40 @@ public final class GlotianCorePlugin extends JavaPlugin {
 
         getServer().getMessenger().unregisterOutgoingPluginChannel(this, CHANNEL_BUNGEECORD);
         getLogger().info("GlotianCore disabled cleanly for shard '" + shardId + "'.");
+    }
+
+    private boolean checkPacketEventsReady() {
+        try {
+            var api = PacketEvents.getAPI();
+            if (api == null || !api.isInitialized()) {
+                getLogger().severe("PacketEvents is not initialized! Ghost mirroring & packet seam blocking disabled.");
+                return false;
+            }
+            ServerVersion version = api.getServerManager().getVersion();
+            if (version == null || version == ServerVersion.ERROR || version.getProtocolVersion() <= 0) {
+                getLogger().severe("PacketEvents could not detect this Minecraft server version ("
+                        + Bukkit.getMinecraftVersion() + "). Update the PacketEvents plugin JAR for 1.21.11 - 26.5 support!");
+                return false;
+            }
+            getLogger().info("PacketEvents detected MC " + version.getReleaseName()
+                    + " (protocol " + version.getProtocolVersion() + ") — multi-version packet support ready.");
+            return true;
+        } catch (Throwable ex) {
+            getLogger().log(Level.SEVERE, "Failed to verify PacketEvents compatibility", ex);
+            return false;
+        }
+    }
+
+    public boolean isPacketEventsReady() {
+        if (!packetEventsReady) {
+            return false;
+        }
+        try {
+            var api = PacketEvents.getAPI();
+            return api != null && api.isInitialized();
+        } catch (Throwable ex) {
+            return false;
+        }
     }
 
     private boolean initRedis() {
