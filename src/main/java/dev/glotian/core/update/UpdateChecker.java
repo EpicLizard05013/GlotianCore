@@ -41,7 +41,7 @@ public final class UpdateChecker implements Listener {
         this.plugin = plugin;
     }
 
-    /** Safe to call again after a config reload. */
+
     public void start() {
         shutdown();
         if (!plugin.getConfig().getBoolean("update-checker.enabled", true)) {
@@ -60,7 +60,7 @@ public final class UpdateChecker implements Listener {
         }
     }
 
-    /** Runs a check now. If sender is not null, the result is always reported to them. */
+
     public void check(CommandSender sender) {
         HttpRequest request = HttpRequest.newBuilder(URI.create(API_URL))
                 .header("User-Agent", "GlotianCore/" + currentVersion() + " (" + PAGE_URL + ")")
@@ -139,7 +139,6 @@ public final class UpdateChecker implements Listener {
         return plugin.getPluginMeta().getVersion();
     }
 
-    /** Compares the first dotted number in each string, so "v1.2" > "1.1.9-SNAPSHOT". */
     static int compare(String a, String b) {
         String[] left = numbers(a).split("\\.");
         String[] right = numbers(b).split("\\.");
