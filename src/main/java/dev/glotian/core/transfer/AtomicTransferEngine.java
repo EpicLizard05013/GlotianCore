@@ -2,10 +2,13 @@ package dev.glotian.core.transfer;
 
 import dev.glotian.core.GlotianCorePlugin;
 import dev.glotian.core.grid.GridManager;
+import dev.glotian.core.seam.SeamBoundaryEngine;
 import io.lettuce.core.SetArgs;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -26,19 +29,37 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
 public final class AtomicTransferEngine implements Listener {
 
     public static final String LOCK_KEY_PREFIX = "shard:lock:";
     public static final String TRANSFER_KEY_PREFIX = "shard:transfer:";
+    public static final String LAST_LOC_KEY_PREFIX = "shard:lastloc:";
     private static final long LOCK_TTL_MS = 6000L;
     private static final long TRANSFER_TTL_SECONDS = 12L;
+    private static final long LAST_LOC_TTL_SECONDS = TimeUnit.DAYS.toSeconds(30);
+    private static final double SENTINEL_SAFE_Y = -10000.0;
+
+    public record SavedLocation(
+            String worldName,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            long updatedAtMs
+    ) {
+    }
 
     private final GlotianCorePlugin plugin;
     private final Set<UUID> activeTransfers = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, PlayerStateSerializer.TransferSnapshot> pendingArrivalSnapshots = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> postTransferGraceMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, SavedLocation> localCache = new ConcurrentHashMap<>();
+    private final Set<UUID> pendingSurfaceRelocate = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, Long> lastEvictionNoticeMs = new ConcurrentHashMap<>();
 
     public AtomicTransferEngine(GlotianCorePlugin plugin) {
         this.plugin = plugin;
@@ -49,9 +70,26 @@ public final class AtomicTransferEngine implements Listener {
     }
 
     public void shutdown() {
+        if (Bukkit.isStopping()) {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (!activeTransfers.contains(player.getUniqueId())) {
+                    Location loc = player.getLocation();
+                    if (loc.getWorld() != null) {
+                        Optional<GridManager.GridRegion> own = plugin.getGridManager().getOwnRegion(loc.getWorld().getName());
+                        if (own.isPresent() && own.get().contains(loc.getX(), loc.getZ())) {
+                            saveLastValidLocation(plugin.getShardId(), player.getUniqueId(), loc, true);
+                        }
+                    }
+                    prepareShutdownFallbackSnapshot(player);
+                }
+            }
+        }
         activeTransfers.clear();
         pendingArrivalSnapshots.clear();
         postTransferGraceMs.clear();
+        localCache.clear();
+        pendingSurfaceRelocate.clear();
+        lastEvictionNoticeMs.clear();
     }
 
     public boolean isTransferLocked(UUID uuid) {
@@ -86,13 +124,26 @@ public final class AtomicTransferEngine implements Listener {
         }
 
         GridManager grid = plugin.getGridManager();
+        Optional<GridManager.GridRegion> ownRegion = grid.getOwnRegion(to.getWorld().getName());
+        boolean fromInsideOwn = ownRegion.map(r -> r.contains(from.getX(), from.getZ())).orElse(true);
+
         if (!grid.crossesSeam(from, to)) {
+            if (ownRegion.isPresent() && ownRegion.get().contains(to.getX(), to.getZ())) {
+                maybeCacheLocation(player, to, false);
+            }
             return;
         }
 
         if (plugin.getSeamBoundaryEngine().shouldBlockSeamCrossing(player, to)) {
             event.setCancelled(true);
-            plugin.getSeamBoundaryEngine().applyRedWallPushback(player, from);
+            String blockedTarget = grid.resolveRegionShard(to);
+
+            if (!fromInsideOwn) {
+                evacuatePlayerToSafeTerritory(player, blockedTarget);
+                return;
+            }
+
+            plugin.getSeamBoundaryEngine().applyRedWallPushback(player, from, blockedTarget);
             return;
         }
 
@@ -101,7 +152,16 @@ public final class AtomicTransferEngine implements Listener {
             return;
         }
 
- 
+        if (!fromInsideOwn && pendingSurfaceRelocate.contains(uuid)) {
+            return;
+        }
+
+        if (fromInsideOwn && ownRegion.isPresent()) {
+            double[] safe = grid.computeTerritoryLanding(ownRegion.get(), from, 4.0);
+            Location safeLoc = new Location(from.getWorld(), safe[0], from.getY(), safe[1], from.getYaw(), from.getPitch());
+            saveLastValidLocation(plugin.getShardId(), uuid, safeLoc, false);
+        }
+
         Location projected = to.clone();
         Vector direction = to.toVector().subtract(from.toVector()).normalize();
         if (Double.isNaN(direction.getX()) || direction.lengthSquared() < 0.001) {
@@ -173,6 +233,42 @@ public final class AtomicTransferEngine implements Listener {
                 });
     }
 
+    public void evacuatePlayerToSafeTerritory(Player player, String blockedTargetShard) {
+        UUID uuid = player.getUniqueId();
+        postTransferGraceMs.put(uuid, System.currentTimeMillis() + 4000L);
+
+        long now = System.currentTimeMillis();
+        Long lastNotice = lastEvictionNoticeMs.get(uuid);
+        if (lastNotice == null || (now - lastNotice) > 1200L) {
+            lastEvictionNoticeMs.put(uuid, now);
+            String message = (blockedTargetShard != null && plugin.getGridManager().isMaintenance(blockedTargetShard))
+                    ? SeamBoundaryEngine.MSG_MAINTENANCE
+                    : GlotianCorePlugin.toSmallCaps("Entering safe bounds of this shard.");
+            player.sendActionBar(plugin.parseMiniMessage("<#FF2222>" + message));
+        }
+
+        String key = lastLocKey(plugin.getShardId(), uuid);
+        plugin.getRedisAsync().get(key).whenComplete((rawJson, err) -> {
+            Location target = resolveDestinationFromJson(plugin.getShardId(), player.getLocation(), rawJson);
+            if (target == null) {
+                return;
+            }
+            if (target.getY() <= SENTINEL_SAFE_Y) {
+                teleportToHighestSafeSurface(player, target);
+            } else {
+                Bukkit.getRegionScheduler().run(plugin, target, task ->
+                        player.teleportAsync(target).thenAccept(ok -> {
+                            if (player.isOnline()) {
+                                player.getScheduler().run(plugin, t -> {
+                                    player.setFallDistance(0.0f);
+                                    player.setVelocity(new Vector(0, 0, 0));
+                                }, null);
+                            }
+                        }));
+            }
+        });
+    }
+
     @EventHandler(priority = EventPriority.LOWEST)
     public void onPlayerSpawnLocation(PlayerSpawnLocationEvent event) {
         Player player = event.getPlayer();
@@ -180,6 +276,22 @@ public final class AtomicTransferEngine implements Listener {
 
         final PlayerStateSerializer.TransferSnapshot snapshot = consumeTransferSnapshot(player.getName(), uuid);
         if (snapshot == null) {
+            Location spawnLoc = event.getSpawnLocation();
+            if (spawnLoc.getWorld() == null) {
+                return;
+            }
+            Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(spawnLoc.getWorld().getName());
+            if (ownRegion.isPresent() && !ownRegion.get().contains(spawnLoc.getX(), spawnLoc.getZ())) {
+                Location fallback = resolveFallbackLocationInOwnShard(uuid, spawnLoc);
+                if (fallback != null) {
+                    if (fallback.getY() <= SENTINEL_SAFE_Y) {
+                        fallback.setY(128.0);
+                        pendingSurfaceRelocate.add(uuid);
+                    }
+                    event.setSpawnLocation(fallback);
+                    postTransferGraceMs.put(uuid, System.currentTimeMillis() + 4500L);
+                }
+            }
             return;
         }
 
@@ -192,18 +304,21 @@ public final class AtomicTransferEngine implements Listener {
         double clampedZ = snapshot.z();
         Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(targetWorld.getName());
         if (ownRegion.isPresent()) {
-            GridManager.GridRegion r = ownRegion.get();
-            if (clampedX <= r.minX()) clampedX = r.minX() + 3.0;
-            else if (clampedX >= r.maxX()) clampedX = r.maxX() - 3.0;
+            double[] clamped = plugin.getGridManager().computeTerritoryLanding(ownRegion.get(), new Location(targetWorld, clampedX, 64, clampedZ), 3.0);
+            clampedX = clamped[0];
+            clampedZ = clamped[1];
+        }
 
-            if (clampedZ <= r.minZ()) clampedZ = r.minZ() + 3.0;
-            else if (clampedZ >= r.maxZ()) clampedZ = r.maxZ() - 3.0;
+        double spawnY = snapshot.y();
+        if (spawnY <= SENTINEL_SAFE_Y) {
+            spawnY = 128.0;
+            pendingSurfaceRelocate.add(uuid);
         }
 
         Location targetLocation = new Location(
                 targetWorld,
                 clampedX,
-                snapshot.y(),
+                spawnY,
                 clampedZ,
                 snapshot.yaw(),
                 snapshot.pitch()
@@ -220,7 +335,20 @@ public final class AtomicTransferEngine implements Listener {
 
         final PlayerStateSerializer.TransferSnapshot snapshot = resolveArrivalSnapshot(player, uuid);
         if (snapshot == null) {
-            warnIfOutsideOwnRegion(player);
+            boolean needsRelocate = pendingSurfaceRelocate.remove(uuid);
+            Location loc = player.getLocation();
+            Optional<GridManager.GridRegion> own = loc.getWorld() != null
+                    ? plugin.getGridManager().getOwnRegion(loc.getWorld().getName())
+                    : Optional.empty();
+
+            if (needsRelocate || (own.isPresent() && !own.get().contains(loc.getX(), loc.getZ()))) {
+                evacuatePlayerToSafeTerritory(player, null);
+                return;
+            }
+
+            if (own.isPresent() && own.get().contains(loc.getX(), loc.getZ())) {
+                maybeCacheLocation(player, loc, true);
+            }
             return;
         }
 
@@ -238,22 +366,25 @@ public final class AtomicTransferEngine implements Listener {
 
         Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(world.getName());
         if (ownRegion.isPresent()) {
-            GridManager.GridRegion r = ownRegion.get();
-            if (exactLoc.getX() <= r.minX()) exactLoc.setX(r.minX() + 3.0);
-            else if (exactLoc.getX() >= r.maxX()) exactLoc.setX(r.maxX() - 3.0);
-
-            if (exactLoc.getZ() <= r.minZ()) exactLoc.setZ(r.minZ() + 3.0);
-            else if (exactLoc.getZ() >= r.maxZ()) exactLoc.setZ(r.maxZ() - 3.0);
+            double[] clamped = plugin.getGridManager().computeTerritoryLanding(
+                    ownRegion.get(), exactLoc, 3.0);
+            exactLoc.setX(clamped[0]);
+            exactLoc.setZ(clamped[1]);
         }
 
         plugin.getStateSerializer().applyImmediatePlayerState(player, snapshot);
-
         postTransferGraceMs.put(uuid, System.currentTimeMillis() + 3500L);
 
+        boolean resolveSafeY = pendingSurfaceRelocate.remove(uuid) || snapshot.y() <= SENTINEL_SAFE_Y;
         final Location finalDest = exactLoc;
+
+        if (resolveSafeY) {
+            teleportToHighestSafeSurface(player, finalDest);
+            return;
+        }
+
         Bukkit.getRegionScheduler().run(plugin, finalDest, regionTask -> {
             player.teleportAsync(finalDest).thenAccept(success -> {
-
                 if (snapshot.mountNbt() != null && !snapshot.mountNbt().isEmpty()) {
                     Entity mount = plugin.getStateSerializer().respawnMount(finalDest, snapshot);
                     if (mount != null && player.isOnline()) {
@@ -271,10 +402,180 @@ public final class AtomicTransferEngine implements Listener {
                     if (snapshot.gliding()) player.setGliding(true);
                     if (snapshot.sprinting()) player.setSprinting(true);
 
+                    saveLastValidLocation(plugin.getShardId(), uuid, finalDest, false);
                     plugin.getRedisAsync().del(LOCK_KEY_PREFIX + uuid);
                 }, null, 1L);
             });
         });
+    }
+
+    private Location resolveFallbackLocationInOwnShard(UUID uuid, Location referenceLoc) {
+        String rawJson = null;
+        try {
+            rawJson = plugin.getRedisSync().get(lastLocKey(plugin.getShardId(), uuid));
+        } catch (Exception ex) {
+            plugin.getLogger().log(Level.WARNING, "Failed to read last location for " + uuid, ex);
+        }
+        return resolveDestinationFromJson(plugin.getShardId(), referenceLoc, rawJson);
+    }
+
+    private Location resolveDestinationFromJson(String shardId, Location referenceLoc, String rawJson) {
+        if (rawJson != null && !rawJson.isEmpty()) {
+            try {
+                SavedLocation saved = plugin.getGson().fromJson(rawJson, SavedLocation.class);
+                if (saved != null && saved.worldName() != null) {
+                    World savedWorld = Bukkit.getWorld(saved.worldName());
+                    if (savedWorld != null) {
+                        Optional<GridManager.GridRegion> region =
+                                plugin.getGridManager().getRegionForShard(savedWorld.getName(), shardId);
+                        if (region.isEmpty() || region.get().contains(saved.x(), saved.z())) {
+                            return new Location(savedWorld, saved.x(), saved.y(), saved.z(), saved.yaw(), saved.pitch());
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        World world = referenceLoc != null && referenceLoc.getWorld() != null
+                ? referenceLoc.getWorld()
+                : Bukkit.getWorlds().getFirst();
+        Optional<GridManager.GridRegion> region = plugin.getGridManager().getRegionForShard(world.getName(), shardId);
+        if (region.isEmpty()) {
+            return referenceLoc;
+        }
+
+        double[] landing = plugin.getGridManager().computeTerritoryLanding(region.get(), referenceLoc, 30.0);
+        float yaw = referenceLoc != null ? referenceLoc.getYaw() : 0.0f;
+        float pitch = referenceLoc != null ? referenceLoc.getPitch() : 0.0f;
+        return new Location(world, landing[0], SENTINEL_SAFE_Y, landing[1], yaw, pitch);
+    }
+
+    private void teleportToHighestSafeSurface(Player player, Location targetLoc) {
+        World world = targetLoc.getWorld();
+        if (world == null) {
+            return;
+        }
+        int blockX = (int) Math.floor(targetLoc.getX());
+        int blockZ = (int) Math.floor(targetLoc.getZ());
+        world.getChunkAtAsync(blockX >> 4, blockZ >> 4).thenAccept(chunk -> {
+            if (!player.isOnline()) {
+                return;
+            }
+            double safeY = findSafeSurfaceY(world, blockX, blockZ);
+            Location safeLoc = new Location(world, blockX + 0.5, safeY, blockZ + 0.5,
+                    targetLoc.getYaw(), targetLoc.getPitch());
+            player.teleportAsync(safeLoc).thenAccept(ok -> {
+                if (player.isOnline()) {
+                    player.getScheduler().run(plugin, t -> {
+                        player.setFallDistance(0.0f);
+                        player.setVelocity(new Vector(0, 0, 0));
+                        saveLastValidLocation(plugin.getShardId(), player.getUniqueId(), safeLoc, false);
+                        plugin.getRedisAsync().del(LOCK_KEY_PREFIX + player.getUniqueId());
+                    }, null);
+                }
+            });
+        });
+    }
+
+    private double findSafeSurfaceY(World world, int x, int z) {
+        if (world.getEnvironment() == World.Environment.NETHER) {
+            for (int y = 120; y >= 32; y--) {
+                Block feet = world.getBlockAt(x, y, z);
+                Block head = world.getBlockAt(x, y + 1, z);
+                Block ground = world.getBlockAt(x, y - 1, z);
+                if (feet.isPassable() && head.isPassable()
+                        && ground.getType().isSolid()
+                        && ground.getType() != Material.MAGMA_BLOCK) {
+                    return y;
+                }
+            }
+            return 64.0;
+        }
+
+        int topY = world.getHighestBlockYAt(x, z);
+        if (topY <= world.getMinHeight()) {
+            return 64.0;
+        }
+        Block topBlock = world.getBlockAt(x, topY, z);
+        if (topBlock.getType() == Material.LAVA) {
+            return topY + 2.0;
+        }
+        return topY + 1.0;
+    }
+
+    private void maybeCacheLocation(Player player, Location loc, boolean force) {
+        UUID uuid = player.getUniqueId();
+        long now = System.currentTimeMillis();
+        SavedLocation prev = localCache.get(uuid);
+        if (!force && prev != null && prev.worldName().equals(loc.getWorld().getName())) {
+            double dx = prev.x() - loc.getX();
+            double dy = prev.y() - loc.getY();
+            double dz = prev.z() - loc.getZ();
+            if ((dx * dx + dy * dy + dz * dz) < 9.0 && (now - prev.updatedAtMs()) < 5000L) {
+                return;
+            }
+        }
+        saveLastValidLocation(plugin.getShardId(), uuid, loc, false);
+    }
+
+    private void saveLastValidLocation(String shardId, UUID uuid, Location loc, boolean sync) {
+        if (loc == null || loc.getWorld() == null) {
+            return;
+        }
+        SavedLocation entry = new SavedLocation(
+                loc.getWorld().getName(),
+                loc.getX(),
+                loc.getY(),
+                loc.getZ(),
+                loc.getYaw(),
+                loc.getPitch(),
+                System.currentTimeMillis()
+        );
+        localCache.put(uuid, entry);
+        String key = lastLocKey(shardId, uuid);
+        String json = plugin.getGson().toJson(entry);
+        try {
+            if (sync) {
+                plugin.getRedisSync().setex(key, LAST_LOC_TTL_SECONDS, json);
+            } else {
+                plugin.getRedisAsync().setex(key, LAST_LOC_TTL_SECONDS, json);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void prepareShutdownFallbackSnapshot(Player player) {
+        String targetShard = plugin.getGridManager().selectBestHealthyShard()
+                .filter(s -> !s.equalsIgnoreCase(plugin.getShardId()))
+                .orElse(null);
+        if (targetShard == null) {
+            return;
+        }
+
+        String rawJson = null;
+        try {
+            rawJson = plugin.getRedisSync().get(lastLocKey(targetShard, player.getUniqueId()));
+        } catch (Exception ignored) {
+        }
+
+        Location fallbackLoc = resolveDestinationFromJson(targetShard, player.getLocation(), rawJson);
+        if (fallbackLoc == null) {
+            return;
+        }
+
+        try {
+            PlayerStateSerializer.TransferSnapshot snapshot =
+                    plugin.getStateSerializer().capture(player, fallbackLoc, targetShard);
+            String encoded = plugin.getStateSerializer().serializeCompressedBase64(snapshot);
+            plugin.getRedisSync().setex(TRANSFER_KEY_PREFIX + player.getUniqueId(), 30L, encoded);
+        } catch (Exception ex) {
+            plugin.getLogger().log(Level.WARNING, "Failed to save shutdown fallback snapshot for " + player.getName(), ex);
+        }
+    }
+
+    private static String lastLocKey(String shardId, UUID uuid) {
+        return LAST_LOC_KEY_PREFIX + shardId.toLowerCase(Locale.ROOT) + ":" + uuid;
     }
 
     private PlayerStateSerializer.TransferSnapshot resolveArrivalSnapshot(Player player, UUID uuid) {
@@ -298,7 +599,7 @@ public final class AtomicTransferEngine implements Listener {
                 }
             }
         } catch (Exception ex) {
-            plugin.getLogger().log(Level.SEVERE, "Failed to read the transfer snapshot for " + playerName, ex);
+            plugin.getLogger().log(Level.SEVERE, "Failed to read transfer snapshot for " + playerName, ex);
             return null;
         }
 
@@ -311,20 +612,6 @@ public final class AtomicTransferEngine implements Listener {
         } catch (Exception ex) {
             plugin.getLogger().log(Level.SEVERE, "Corrupted transfer payload for " + playerName, ex);
             return null;
-        }
-    }
-
-    private void warnIfOutsideOwnRegion(Player player) {
-        Location loc = player.getLocation();
-        if (loc.getWorld() == null) {
-            return;
-        }
-        Optional<GridManager.GridRegion> own = plugin.getGridManager().getOwnRegion(loc.getWorld().getName());
-        if (own.isPresent() && !own.get().contains(loc.getX(), loc.getZ())) {
-            plugin.getLogger().warning(String.format(Locale.ROOT,
-                    "%s joined %s at X=%.1f Z=%.1f which is outside this shard's area, but no transfer snapshot was found in Redis. "
-                            + "They will be sent back to the shard that owns those coordinates.",
-                    player.getName(), plugin.getShardId(), loc.getX(), loc.getZ()));
         }
     }
 
@@ -358,9 +645,26 @@ public final class AtomicTransferEngine implements Listener {
 
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
-        UUID uuid = event.getPlayer().getUniqueId();
+        Player player = event.getPlayer();
+        UUID uuid = player.getUniqueId();
+
+        Location loc = player.getLocation();
+        if (loc.getWorld() != null && !activeTransfers.contains(uuid)) {
+            Optional<GridManager.GridRegion> own = plugin.getGridManager().getOwnRegion(loc.getWorld().getName());
+            if (own.isPresent() && own.get().contains(loc.getX(), loc.getZ())) {
+                saveLastValidLocation(plugin.getShardId(), uuid, loc, Bukkit.isStopping());
+            }
+        }
+
+        if (Bukkit.isStopping() && !activeTransfers.contains(uuid)) {
+            prepareShutdownFallbackSnapshot(player);
+        }
+
         activeTransfers.remove(uuid);
         pendingArrivalSnapshots.remove(uuid);
         postTransferGraceMs.remove(uuid);
+        localCache.remove(uuid);
+        pendingSurfaceRelocate.remove(uuid);
+        lastEvictionNoticeMs.remove(uuid);
     }
 }
