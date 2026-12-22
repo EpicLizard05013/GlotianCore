@@ -12,9 +12,6 @@ dependencies:
     packetevents:
       load: BEFORE
       required: true
-    Vault:
-      load: BEFORE
-      required: false
 
 permissions:
   glotian.admin:
