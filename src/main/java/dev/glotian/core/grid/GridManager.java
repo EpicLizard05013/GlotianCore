@@ -98,7 +98,6 @@ public final class GridManager implements Listener {
         }
     }
 
-    /** One shared edge between this shard and a neighbour, precomputed so probing a seam is cheap. */
     private record Seam(
             SeamProbe.Axis axis,
             double coordinate,
@@ -109,7 +108,6 @@ public final class GridManager implements Listener {
     ) {
     }
 
-    /** Everything we need to know about one world, computed once instead of on every player move. */
     private record WorldGrid(List<GridRegion> regions, GridRegion own, List<Seam> seams) {
     }
 
