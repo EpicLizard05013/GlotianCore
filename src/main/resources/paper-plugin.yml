@@ -26,3 +26,6 @@ permissions:
   glotian.bypass.combat:
     description: Bypass combat-tag shard border lock
     default: op
+  glotiancore.maintenance.bypass:
+    description: Bypass shard maintenance entry restrictions and knockback
+    default: op
