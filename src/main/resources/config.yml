@@ -3,7 +3,7 @@
 # ==============================================================================
 
 shard:
-  # Unique Velocity backend server ID for THIS instance (shard-1, shard-2, shard-3, shard-4)
+  # Unique Velocity backend server ID for THIS instance (shard-1 to shard-9)
   id: "shard-1"
   display-name: "Shard #1 (Central)"
   max-players: 200
@@ -38,8 +38,10 @@ seam:
   particle-red: "#FF2222"
   container-lock-distance: 4.0
 
-#        [          shard-1          ]
-#        [shard-2][shard-3][shard-4]
+# [1][2][3]
+# [4][5][6]
+# [7][8][9]
+# shard-5 is the centre (spawn). Use /glotian calc <size> [across] for other sizes.
 grid:
   auto-scale-nether: true
   nether-ratio: 8.0
@@ -47,20 +49,45 @@ grid:
     world:
       shard-1:
         minX: -37500.0
+        maxX: -12500.0
+        minZ: -37500.0
+        maxZ: -12500.0
+      shard-2:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: -37500.0
+        maxZ: -12500.0
+      shard-3:
+        minX: 12500.0
+        maxX: 37500.0
+        minZ: -37500.0
+        maxZ: -12500.0
+      shard-4:
+        minX: -37500.0
+        maxX: -12500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-5:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-6:
+        minX: 12500.0
         maxX: 37500.0
         minZ: -12500.0
         maxZ: 12500.0
-      shard-2:
+      shard-7:
         minX: -37500.0
         maxX: -12500.0
         minZ: 12500.0
         maxZ: 37500.0
-      shard-3:
+      shard-8:
         minX: -12500.0
         maxX: 12500.0
         minZ: 12500.0
         maxZ: 37500.0
-      shard-4:
+      shard-9:
         minX: 12500.0
         maxX: 37500.0
         minZ: 12500.0
@@ -68,20 +95,45 @@ grid:
     world_nether:
       shard-1:
         minX: -4687.5
+        maxX: -1562.5
+        minZ: -4687.5
+        maxZ: -1562.5
+      shard-2:
+        minX: -1562.5
+        maxX: 1562.5
+        minZ: -4687.5
+        maxZ: -1562.5
+      shard-3:
+        minX: 1562.5
+        maxX: 4687.5
+        minZ: -4687.5
+        maxZ: -1562.5
+      shard-4:
+        minX: -4687.5
+        maxX: -1562.5
+        minZ: -1562.5
+        maxZ: 1562.5
+      shard-5:
+        minX: -1562.5
+        maxX: 1562.5
+        minZ: -1562.5
+        maxZ: 1562.5
+      shard-6:
+        minX: 1562.5
         maxX: 4687.5
         minZ: -1562.5
         maxZ: 1562.5
-      shard-2:
+      shard-7:
         minX: -4687.5
         maxX: -1562.5
         minZ: 1562.5
         maxZ: 4687.5
-      shard-3:
+      shard-8:
         minX: -1562.5
         maxX: 1562.5
         minZ: 1562.5
         maxZ: 4687.5
-      shard-4:
+      shard-9:
         minX: 1562.5
         maxX: 4687.5
         minZ: 1562.5
@@ -89,25 +141,51 @@ grid:
     world_the_end:
       shard-1:
         minX: -37500.0
+        maxX: -12500.0
+        minZ: -37500.0
+        maxZ: -12500.0
+      shard-2:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: -37500.0
+        maxZ: -12500.0
+      shard-3:
+        minX: 12500.0
+        maxX: 37500.0
+        minZ: -37500.0
+        maxZ: -12500.0
+      shard-4:
+        minX: -37500.0
+        maxX: -12500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-5:
+        minX: -12500.0
+        maxX: 12500.0
+        minZ: -12500.0
+        maxZ: 12500.0
+      shard-6:
+        minX: 12500.0
         maxX: 37500.0
         minZ: -12500.0
         maxZ: 12500.0
-      shard-2:
+      shard-7:
         minX: -37500.0
         maxX: -12500.0
         minZ: 12500.0
         maxZ: 37500.0
-      shard-3:
+      shard-8:
         minX: -12500.0
         maxX: 12500.0
         minZ: 12500.0
         maxZ: 37500.0
-      shard-4:
+      shard-9:
         minX: 12500.0
         maxX: 37500.0
         minZ: 12500.0
         maxZ: 37500.0
 
+# Checks Modrinth for new versions and tells admins (glotian.admin) when they join
 update-checker:
   enabled: true
   interval-hours: 6
