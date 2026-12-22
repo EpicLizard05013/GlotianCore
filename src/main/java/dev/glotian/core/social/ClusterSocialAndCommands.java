@@ -50,6 +50,15 @@ public final class ClusterSocialAndCommands implements Listener {
     }
 
     private void registerCommands() {
+        plugin.registerCommand(new GlotianCommand("shards", "List all shards", List.of(), null, (sender, label, args) -> {
+            sendShardList(sender);
+            return true;
+        }));
+
+        plugin.registerCommand(new GlotianCommand("shard", "Show your current shard", List.of(), null, (sender, label, args) -> {
+            sender.sendMessage(plugin.parseMiniMessage("<gray>" + GlotianCorePlugin.toSmallCaps("You are on") + " <#00FF55>" + plugin.getShardId()));
+            return true;
+        }));
 
         plugin.registerCommand(new GlotianCommand("glotian", "GlotianCore cluster manager", List.of("goliath", "goltian"), "glotian.admin", (sender, label, args) -> {
             if (args.length > 0) {
@@ -59,6 +68,7 @@ public final class ClusterSocialAndCommands implements Listener {
                     plugin.reloadConfig();
                     plugin.getGridManager().loadGridConfig();
                     plugin.getSeamBoundaryEngine().reloadSettings();
+                    plugin.getUpdateChecker().start();
                     sender.sendMessage(plugin.parseMiniMessage("<#00FF55>" + GlotianCorePlugin.toSmallCaps("GlotianCore configuration reloaded.")));
                     return true;
                 }
@@ -76,6 +86,12 @@ public final class ClusterSocialAndCommands implements Listener {
                                     ? "<#FF2222>" + GlotianCorePlugin.toSmallCaps("is now in MAINTENANCE MODE (Border locked red).")
                                     : "<#00FF55>" + GlotianCorePlugin.toSmallCaps("is now ACTIVE (Border unlocked)."))
                     ));
+                    return true;
+                }
+
+                if (sub.equals("update")) {
+                    sender.sendMessage(plugin.parseMiniMessage("<yellow>" + GlotianCorePlugin.toSmallCaps("Checking for updates...")));
+                    plugin.getUpdateChecker().check(sender);
                     return true;
                 }
 
@@ -102,10 +118,32 @@ public final class ClusterSocialAndCommands implements Listener {
                             + "<gray>• <white>/" + label + " reload <gray>— Reload spatial configuration\n"
                             + "<gray>• <white>/" + label + " maintenance <shard> <gray>— Lock/unlock shard for maintenance\n"
                             + "<gray>• <white>/" + label + " test <shard> <gray>— Test Redis link & heartbeat\n"
-                            + "<gray>• <white>/" + label + " debug <gray>— Toggle live boundary actionbar HUD"
+                            + "<gray>• <white>/" + label + " debug <gray>— Toggle live boundary actionbar HUD\n"
+                            + "<gray>• <white>/" + label + " update <gray>— Check Modrinth for a new version"
             ));
             return true;
         }));
+    }
+
+    private void sendShardList(CommandSender sender) {
+        GridManager grid = plugin.getGridManager();
+        StringBuilder text = new StringBuilder("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Shards"));
+        for (String id : grid.getConfiguredShardIds().stream().sorted().toList()) {
+            GridManager.ShardHeartbeat status = grid.getShardStatuses().get(id);
+            String state;
+            if (grid.isMaintenance(id)) {
+                state = "<yellow>Maintenance";
+            } else if (status != null && grid.isShardOnline(id)) {
+                state = "<#00FF55>Online <gray>(" + status.playerCount() + "/" + status.maxPlayers() + ")";
+            } else {
+                state = "<#FF2222>Offline";
+            }
+            text.append("\n<gray>• <white>").append(id).append(" ").append(state);
+            if (id.equalsIgnoreCase(plugin.getShardId())) {
+                text.append(" <aqua>← you");
+            }
+        }
+        sender.sendMessage(plugin.parseMiniMessage(text.toString()));
     }
 
     private void runDiagnosticTest(CommandSender sender, String targetShard) {
