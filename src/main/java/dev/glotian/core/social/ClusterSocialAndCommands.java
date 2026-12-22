@@ -55,16 +55,6 @@ public final class ClusterSocialAndCommands implements Listener {
     }
 
     private void registerCommands() {
-        plugin.registerCommand(new GlotianCommand("shards", "List all shards", List.of(), null, (sender, label, args) -> {
-            sendShardList(sender);
-            return true;
-        }));
-
-        plugin.registerCommand(new GlotianCommand("shard", "Show your current shard", List.of(), null, (sender, label, args) -> {
-            sender.sendMessage(plugin.parseMiniMessage("<gray>" + GlotianCorePlugin.toSmallCaps("You are on") + " <#00FF55>" + plugin.getShardId()));
-            return true;
-        }));
-
         plugin.registerCommand(new GlotianCommand("glotian", "GlotianCore cluster manager", List.of("goliath", "goltian"), "glotian.admin", (sender, label, args) -> {
             if (args.length > 0) {
                 String sub = args[0].toLowerCase(Locale.ROOT);
@@ -97,6 +87,11 @@ public final class ClusterSocialAndCommands implements Listener {
                 if (sub.equals("update")) {
                     sender.sendMessage(plugin.parseMiniMessage("<yellow>" + GlotianCorePlugin.toSmallCaps("Checking for updates...")));
                     plugin.getUpdateChecker().check(sender);
+                    return true;
+                }
+
+                if (sub.equals("list")) {
+                    sendShardList(sender);
                     return true;
                 }
 
@@ -135,6 +130,7 @@ public final class ClusterSocialAndCommands implements Listener {
                             + "<gray>• <white>/" + label + " test <shard> <gray>— Test Redis link & heartbeat\n"
                             + "<gray>• <white>/" + label + " debug <gray>— Toggle live boundary actionbar HUD\n"
                             + "<gray>• <white>/" + label + " update <gray>— Check Modrinth for a new version\n"
+                            + "<gray>• <white>/" + label + " list <gray>— Show every shard and its status\n"
                             + "<gray>• <white>/" + label + " calc <size> [across] <gray>— Work out the coords for a grid\n"
                             + "<gray>• <white>/" + label + " where [x z] <gray>— Which shard owns a spot"
             ));
