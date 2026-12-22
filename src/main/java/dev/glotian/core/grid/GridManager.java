@@ -182,10 +182,12 @@ public final class GridManager implements Listener {
             this.heartbeatTask.cancel();
         }
 
+        publishAndRefreshHeartbeats();
+
         this.heartbeatTask = Bukkit.getAsyncScheduler().runAtFixedRate(
                 plugin,
                 task -> publishAndRefreshHeartbeats(),
-                100L,
+                heartbeatIntervalMs,
                 heartbeatIntervalMs,
                 TimeUnit.MILLISECONDS
         );
@@ -196,6 +198,7 @@ public final class GridManager implements Listener {
             heartbeatTask.cancel();
         }
         try {
+            String selfId = plugin.getShardId().toLowerCase(Locale.ROOT);
             ShardHeartbeat offline = new ShardHeartbeat(
                     plugin.getShardId(),
                     false,
@@ -208,10 +211,11 @@ public final class GridManager implements Listener {
                     System.currentTimeMillis()
             );
             plugin.getRedisSync().setex(
-                    HEARTBEAT_KEY_PREFIX + plugin.getShardId().toLowerCase(Locale.ROOT),
+                    HEARTBEAT_KEY_PREFIX + selfId,
                     1,
                     plugin.getGson().toJson(offline)
             );
+            plugin.publishRedis(GlotianCorePlugin.PUBSUB_CONTROL, "OFFLINE:" + selfId);
         } catch (Exception ignored) {
         }
     }
@@ -425,6 +429,30 @@ public final class GridManager implements Listener {
         return Optional.ofNullable(worldGrid(worldName).own());
     }
 
+    public Optional<GridRegion> getRegionForShard(String worldName, String shardId) {
+        if (shardId == null) {
+            return Optional.empty();
+        }
+        for (GridRegion region : getRegionsForWorld(worldName)) {
+            if (region.shardId().equalsIgnoreCase(shardId)) {
+                return Optional.of(region);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public String resolveRegionShard(Location loc) {
+        if (loc == null || loc.getWorld() == null) {
+            return null;
+        }
+        Optional<GridRegion> exact = getRegionAt(loc.getWorld().getName(), loc.getX(), loc.getZ());
+        if (exact.isPresent()) {
+            return exact.get().shardId();
+        }
+        SeamProbe probe = probeNearestSeam(loc);
+        return probe.nearSeam() ? probe.neighborShardId() : null;
+    }
+
     public String resolveTargetShard(Location location) {
         if (location == null || location.getWorld() == null) {
             return plugin.getShardId();
@@ -507,7 +535,64 @@ public final class GridManager implements Listener {
         } else {
             plugin.getRedisSync().del(MAINTENANCE_KEY_PREFIX + sid);
         }
+        plugin.publishRedis(GlotianCorePlugin.PUBSUB_CONTROL, "MAINT:" + sid + ":" + newState);
         return newState;
+    }
+
+    public void handleControlMessage(String message) {
+        if (message == null || message.isEmpty()) {
+            return;
+        }
+        if (message.startsWith("MAINT:")) {
+            String[] parts = message.split(":", 3);
+            if (parts.length == 3) {
+                String sid = parts[1].trim().toLowerCase(Locale.ROOT);
+                boolean enabled = Boolean.parseBoolean(parts[2]);
+                maintenanceModes.put(sid, enabled);
+            }
+        } else if (message.startsWith("OFFLINE:")) {
+            String sid = message.substring("OFFLINE:".length()).trim().toLowerCase(Locale.ROOT);
+            if (!sid.equalsIgnoreCase(plugin.getShardId())) {
+                shardStatuses.compute(sid, (k, existing) -> new ShardHeartbeat(
+                        sid,
+                        false,
+                        0,
+                        existing != null ? existing.maxPlayers() : maxPlayers,
+                        0.0,
+                        0.0,
+                        0L,
+                        0L,
+                        0L
+                ));
+            }
+        }
+    }
+
+    public double[] computeTerritoryLanding(GridRegion healthyRegion, Location currentLoc, double offsetBlocks) {
+        SeamProbe probe = probeNearestSeam(currentLoc);
+        double targetX = currentLoc.getX();
+        double targetZ = currentLoc.getZ();
+
+        if (probe.nearSeam()) {
+            if (probe.axis() == SeamProbe.Axis.X) {
+                targetX = probe.seamCoordinate() + (probe.outwardNormal() * offsetBlocks);
+            } else {
+                targetZ = probe.seamCoordinate() + (probe.outwardNormal() * offsetBlocks);
+            }
+        } else {
+            double dx = healthyRegion.centerX() - targetX;
+            double dz = healthyRegion.centerZ() - targetZ;
+            double len = Math.hypot(dx, dz);
+            if (len > 0.001) {
+                targetX += (dx / len) * offsetBlocks;
+                targetZ += (dz / len) * offsetBlocks;
+            }
+        }
+
+        double margin = 4.0;
+        targetX = Math.max(healthyRegion.minX() + margin, Math.min(healthyRegion.maxX() - margin, targetX));
+        targetZ = Math.max(healthyRegion.minZ() + margin, Math.min(healthyRegion.maxZ() - margin, targetZ));
+        return new double[]{targetX, targetZ};
     }
 
     public SeamProbe probeNearestSeam(Location location) {
