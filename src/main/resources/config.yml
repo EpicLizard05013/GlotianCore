@@ -42,6 +42,41 @@ seam:
   wool-wall: true
   wool-distance-blocks: 8.0
 
+rtp:
+  enabled: true
+  cooldown-seconds: 150
+  countdown-seconds: 5
+  duel-countdown-seconds: 10
+  max-attempts: 40
+  cross-shard: true
+  settings-file: "plugins/Data/settings.txt"
+  bounds:
+    overworld:
+      min: -18500.0
+      max: 18500.0
+    nether:
+      min: -1500.0
+      max: 1500.0
+    end:
+      min: -1250.0
+      max: 1250.0
+
+homes:
+  enabled: true
+  countdown-seconds: 5
+  default-max: 3
+  sync-legacy-file: true
+  legacy-file: "plugins/Data/home.txt"
+
+tpa:
+  enabled: true
+  countdown-seconds: 5
+  expire-seconds: 30
+  auto-open-menu: true
+  settings-file: "plugins/Data/settings.txt"
+  sync-legacy-file: true
+  legacy-file: "plugins/Data/tpa.txt"
+
 # [1][2][3]
 # [4][5][6]
 # [7][8][9]
