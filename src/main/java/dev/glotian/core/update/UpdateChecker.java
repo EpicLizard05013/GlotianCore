@@ -41,7 +41,6 @@ public final class UpdateChecker implements Listener {
         this.plugin = plugin;
     }
 
-
     public void start() {
         shutdown();
         if (!plugin.getConfig().getBoolean("update-checker.enabled", true)) {
@@ -59,7 +58,6 @@ public final class UpdateChecker implements Listener {
             task = null;
         }
     }
-
 
     public void check(CommandSender sender) {
         HttpRequest request = HttpRequest.newBuilder(URI.create(API_URL))
