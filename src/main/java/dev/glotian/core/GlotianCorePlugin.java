@@ -2,6 +2,8 @@ package dev.glotian.core;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import dev.glotian.core.economy.EconomyService;
+import dev.glotian.core.economy.VaultEconomy;
 import dev.glotian.core.ghost.PacketEventsGhostMirror;
 import dev.glotian.core.grid.GridManager;
 import dev.glotian.core.mirror.BorderBlockMirror;
@@ -104,6 +106,14 @@ public final class GlotianCorePlugin extends JavaPlugin {
         this.clusterSocialAndCommands.start();
 
         subscribePubSubChannels();
+
+        if (getConfig().getBoolean("economy.enabled", true)) {
+            EconomyService economy = new EconomyService(this);
+            economy.start();
+            if (getServer().getPluginManager().getPlugin("Vault") != null) {
+                VaultEconomy.register(this, economy);
+            }
+        }
 
         this.updateChecker = new UpdateChecker(this);
         getServer().getPluginManager().registerEvents(updateChecker, this);
