@@ -32,17 +32,25 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
     }
 
     public void register() {
+        if (!plugin.isPacketEventsReady()) {
+            return;
+        }
         PacketEvents.getAPI().getEventManager().registerListener(this);
     }
 
     public void unregister() {
-        PacketEvents.getAPI().getEventManager().unregisterListener(this);
+        try {
+            PacketEvents.getAPI().getEventManager().unregisterListener(this);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     public void onPacketReceive(PacketReceiveEvent event) {
-        Player player = (Player) event.getPlayer();
-        if (player == null) {
+        if (!plugin.isPacketEventsReady()) {
+            return;
+        }
+        if (!(event.getPlayer() instanceof Player player)) {
             return;
         }
 
@@ -56,21 +64,17 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
 
                 Vector3i pos = dig.getBlockPosition();
                 if (isOutsideOwnShard(player.getWorld(), pos.getX(), pos.getZ())) {
-  
                     event.setCancelled(true);
-
 
                     WrapperPlayServerAcknowledgeBlockChanges ack =
                             new WrapperPlayServerAcknowledgeBlockChanges(dig.getSequence());
                     PacketEvents.getAPI().getPlayerManager().sendPacket(player, ack);
-
 
                     resyncBlockToClient(player, pos);
                 }
             }
             return;
         }
-
 
         if (event.getPacketType() == PacketType.Play.Client.PLAYER_BLOCK_PLACEMENT) {
             WrapperPlayClientPlayerBlockPlacement place = new WrapperPlayClientPlayerBlockPlacement(event);
@@ -116,7 +120,7 @@ public final class SeamPacketInterceptor extends PacketListenerAbstract {
     private void resyncBlockToClient(Player player, Vector3i pos) {
         Location loc = new Location(player.getWorld(), pos.getX(), pos.getY(), pos.getZ());
         Bukkit.getRegionScheduler().run(plugin, loc, scheduledTask -> {
-            if (!player.isOnline()) {
+            if (!player.isOnline() || !plugin.isPacketEventsReady()) {
                 return;
             }
             Block block = player.getWorld().getBlockAt(pos.getX(), pos.getY(), pos.getZ());
