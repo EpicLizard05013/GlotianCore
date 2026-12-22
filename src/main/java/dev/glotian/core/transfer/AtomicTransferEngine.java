@@ -40,7 +40,7 @@ public final class AtomicTransferEngine implements Listener {
     private static final long LOCK_TTL_MS = 6000L;
     private static final long TRANSFER_TTL_SECONDS = 12L;
     private static final long LAST_LOC_TTL_SECONDS = TimeUnit.DAYS.toSeconds(30);
-    private static final double SENTINEL_SAFE_Y = -10000.0;
+    public static final double SENTINEL_SAFE_Y = -10000.0;
 
     public record SavedLocation(
             String worldName,
