@@ -6,10 +6,13 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import dev.glotian.core.ghost.PacketEventsGhostMirror;
 import dev.glotian.core.grid.GridManager;
+import dev.glotian.core.home.HomeSystem;
 import dev.glotian.core.mirror.BorderBlockMirror;
+import dev.glotian.core.rtp.RtpSystem;
 import dev.glotian.core.seam.SeamBoundaryEngine;
 import dev.glotian.core.seam.SeamPacketInterceptor;
 import dev.glotian.core.social.ClusterSocialAndCommands;
+import dev.glotian.core.tpa.TpaSystem;
 import dev.glotian.core.transfer.AtomicTransferEngine;
 import dev.glotian.core.transfer.PlayerStateSerializer;
 import dev.glotian.core.update.UpdateChecker;
@@ -30,8 +33,12 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
@@ -42,6 +49,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
     public static final String PUBSUB_BLOCKS = "glotian:blocks";
     public static final String PUBSUB_GHOSTS = "glotian:ghosts";
     public static final String PUBSUB_CONTROL = "glotian:control";
+    public static final String PUBSUB_TPA = "glotian:tpa";
 
     private static final Map<Character, Character> SMALL_CAPS_MAP = Map.ofEntries(
             Map.entry('a', 'ᴀ'), Map.entry('b', 'ʙ'), Map.entry('c', 'ᴄ'),
@@ -73,6 +81,9 @@ public final class GlotianCorePlugin extends JavaPlugin {
     private BorderBlockMirror borderBlockMirror;
     private PacketEventsGhostMirror packetEventsGhostMirror;
     private ClusterSocialAndCommands clusterSocialAndCommands;
+    private RtpSystem rtpSystem;
+    private HomeSystem homeSystem;
+    private TpaSystem tpaSystem;
     private UpdateChecker updateChecker;
 
     @Override
@@ -99,6 +110,9 @@ public final class GlotianCorePlugin extends JavaPlugin {
         this.borderBlockMirror = new BorderBlockMirror(this);
         this.packetEventsGhostMirror = new PacketEventsGhostMirror(this);
         this.clusterSocialAndCommands = new ClusterSocialAndCommands(this);
+        this.rtpSystem = new RtpSystem(this);
+        this.homeSystem = new HomeSystem(this);
+        this.tpaSystem = new TpaSystem(this);
 
         this.gridManager.start();
         this.seamBoundaryEngine.start();
@@ -109,6 +123,9 @@ public final class GlotianCorePlugin extends JavaPlugin {
         this.borderBlockMirror.start();
         this.packetEventsGhostMirror.start();
         this.clusterSocialAndCommands.start();
+        this.rtpSystem.start();
+        this.homeSystem.start();
+        this.tpaSystem.start();
 
         subscribePubSubChannels();
 
@@ -127,6 +144,15 @@ public final class GlotianCorePlugin extends JavaPlugin {
         }
         if (seamPacketInterceptor != null && packetEventsReady) {
             seamPacketInterceptor.unregister();
+        }
+        if (tpaSystem != null) {
+            tpaSystem.shutdown();
+        }
+        if (homeSystem != null) {
+            homeSystem.shutdown();
+        }
+        if (rtpSystem != null) {
+            rtpSystem.shutdown();
         }
         if (clusterSocialAndCommands != null) {
             clusterSocialAndCommands.shutdown();
@@ -264,13 +290,18 @@ public final class GlotianCorePlugin extends JavaPlugin {
                             gridManager.handleControlMessage(message);
                         }
                     }
+                    case PUBSUB_TPA -> {
+                        if (tpaSystem != null) {
+                            tpaSystem.handlePubSubMessage(message);
+                        }
+                    }
                     default -> {
                     }
                 }
             }
         });
 
-        pubSubConnection.async().subscribe(PUBSUB_BLOCKS, PUBSUB_GHOSTS, PUBSUB_CONTROL);
+        pubSubConnection.async().subscribe(PUBSUB_BLOCKS, PUBSUB_GHOSTS, PUBSUB_CONTROL, PUBSUB_TPA);
     }
 
     private void verifyWorldSeeds() {
@@ -286,6 +317,25 @@ public final class GlotianCorePlugin extends JavaPlugin {
                 getLogger().severe("=================================================================");
             }
         }
+    }
+
+    public String readBridgeSetting(String key) {
+        String path = getConfig().getString("settings-bridge-file", "plugins/MeteorSMP/settings.txt");
+        File file = new File(path);
+        if (!file.exists()) {
+            return "";
+        }
+        try {
+            List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
+            for (String line : lines) {
+                int idx = line.indexOf('=');
+                if (idx > 0 && line.substring(0, idx).trim().equals(key)) {
+                    return line.substring(idx + 1).trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     public void sendVelocityTransfer(Player player, String targetServerId) {
@@ -383,11 +433,23 @@ public final class GlotianCorePlugin extends JavaPlugin {
         return packetEventsGhostMirror;
     }
 
-    public UpdateChecker getUpdateChecker() {
-        return updateChecker;
-    }
-
     public ClusterSocialAndCommands getClusterSocialAndCommands() {
         return clusterSocialAndCommands;
+    }
+
+    public RtpSystem getRtpSystem() {
+        return rtpSystem;
+    }
+
+    public HomeSystem getHomeSystem() {
+        return homeSystem;
+    }
+
+    public TpaSystem getTpaSystem() {
+        return tpaSystem;
+    }
+
+    public UpdateChecker getUpdateChecker() {
+        return updateChecker;
     }
 }
