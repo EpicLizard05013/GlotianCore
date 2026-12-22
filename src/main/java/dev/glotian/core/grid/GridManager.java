@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -112,10 +113,12 @@ public final class GridManager implements Listener {
     }
 
     private static final SeamProbe NO_SEAM = new SeamProbe(false, null, Double.MAX_VALUE, SeamProbe.Axis.X, 0.0, 0.0);
+    private static final WorldGrid EMPTY_GRID = new WorldGrid(List.of(), null, List.of());
 
     private final GlotianCorePlugin plugin;
     private final ConcurrentHashMap<String, WorldGrid> worldGridCache = new ConcurrentHashMap<>();
     private final Map<String, List<GridRegion>> regionsByWorld = new HashMap<>();
+    private final Set<String> ignoredWorlds = new HashSet<>();
     private final Set<String> configuredShardIds = new LinkedHashSet<>();
     private final ConcurrentHashMap<String, ShardHeartbeat> shardStatuses = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> maintenanceModes = new ConcurrentHashMap<>();
@@ -135,6 +138,7 @@ public final class GridManager implements Listener {
 
     public synchronized void loadGridConfig() {
         regionsByWorld.clear();
+        ignoredWorlds.clear();
         configuredShardIds.clear();
         worldGridCache.clear();
 
@@ -144,6 +148,16 @@ public final class GridManager implements Listener {
         this.heartbeatIntervalMs = cfg.getLong("balancer.heartbeat-interval-ms", 500L);
         this.heartbeatTtlMs = Math.max(6000L, cfg.getLong("balancer.heartbeat-ttl-seconds", 6L) * 1000L);
         this.maxPlayers = cfg.getInt("shard.max-players", 200);
+
+        // Always treat spawn/afk/lobby as unsharded unless explicitly added under grid.worlds
+        ignoredWorlds.add("spawn");
+        ignoredWorlds.add("afk");
+        ignoredWorlds.add("lobby");
+        for (String w : cfg.getStringList("grid.ignored-worlds")) {
+            if (w != null && !w.isBlank()) {
+                ignoredWorlds.add(w.trim().toLowerCase(Locale.ROOT));
+            }
+        }
 
         ConfigurationSection worldsSection = cfg.getConfigurationSection("grid.worlds");
         if (worldsSection != null) {
@@ -323,12 +337,20 @@ public final class GridManager implements Listener {
         return 5.0;
     }
 
+    public boolean isWorldIgnored(String rawWorldName) {
+        if (rawWorldName == null) {
+            return true;
+        }
+        String lower = rawWorldName.toLowerCase(Locale.ROOT);
+        if (regionsByWorld.containsKey(lower)) {
+            return false;
+        }
+        return ignoredWorlds.contains(lower);
+    }
+
     public String normalizeWorldName(String rawWorldName) {
         if (rawWorldName == null) return "world";
-        String lower = rawWorldName.toLowerCase(Locale.ROOT);
-        if (lower.contains("nether")) return "world_nether";
-        if (lower.contains("the_end") || lower.contains("end")) return "world_the_end";
-        return "world";
+        return rawWorldName.toLowerCase(Locale.ROOT);
     }
 
     public List<GridRegion> getRegionsForWorld(String worldName) {
@@ -342,7 +364,6 @@ public final class GridManager implements Listener {
             return cached;
         }
         WorldGrid built = buildWorldGrid(key);
-
         if (Bukkit.getWorld(key) != null) {
             worldGridCache.put(key, built);
         }
@@ -351,6 +372,9 @@ public final class GridManager implements Listener {
 
     private WorldGrid buildWorldGrid(String worldName) {
         List<GridRegion> regions = computeRegionsForWorld(worldName);
+        if (regions.isEmpty()) {
+            return EMPTY_GRID;
+        }
 
         String self = plugin.getShardId().trim().toLowerCase(Locale.ROOT);
         GridRegion own = null;
@@ -390,12 +414,16 @@ public final class GridManager implements Listener {
     }
 
     private List<GridRegion> computeRegionsForWorld(String worldName) {
-        String normalized = normalizeWorldName(worldName);
-        List<GridRegion> direct = regionsByWorld.get(normalized);
+        if (worldName == null || isWorldIgnored(worldName)) {
+            return List.of();
+        }
+        String lower = worldName.toLowerCase(Locale.ROOT);
+        List<GridRegion> direct = regionsByWorld.get(lower);
         if (direct != null && !direct.isEmpty()) {
             return direct;
         }
 
+        // Only auto-scale genuine Nether worlds; never fall back custom worlds (spawn, afk, lobby) to "world"
         World world = Bukkit.getWorld(worldName);
         if (world != null && world.getEnvironment() == World.Environment.NETHER && autoScaleNether) {
             List<GridRegion> overworld = regionsByWorld.get("world");
@@ -403,7 +431,7 @@ public final class GridManager implements Listener {
                 return overworld.stream()
                         .map(r -> new GridRegion(
                                 r.shardId(),
-                                normalized,
+                                lower,
                                 r.minX() / netherRatio,
                                 r.maxX() / netherRatio,
                                 r.minZ() / netherRatio,
@@ -413,7 +441,7 @@ public final class GridManager implements Listener {
             }
         }
 
-        return regionsByWorld.getOrDefault("world", List.of());
+        return List.of();
     }
 
     public Optional<GridRegion> getRegionAt(String worldName, double x, double z) {
@@ -632,7 +660,9 @@ public final class GridManager implements Listener {
             return false;
         }
         WorldGrid grid = worldGrid(to.getWorld().getName());
-
+        if (grid.regions().isEmpty()) {
+            return false;
+        }
         if (grid.own() != null && grid.own().contains(to.getX(), to.getZ())) {
             return false;
         }
