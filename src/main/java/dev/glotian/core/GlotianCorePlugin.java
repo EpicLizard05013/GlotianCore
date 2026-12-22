@@ -41,6 +41,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
     public static final String CHANNEL_BUNGEECORD = "BungeeCord";
     public static final String PUBSUB_BLOCKS = "glotian:blocks";
     public static final String PUBSUB_GHOSTS = "glotian:ghosts";
+    public static final String PUBSUB_CONTROL = "glotian:control";
 
     private static final Map<Character, Character> SMALL_CAPS_MAP = Map.ofEntries(
             Map.entry('a', 'ᴀ'), Map.entry('b', 'ʙ'), Map.entry('c', 'ᴄ'),
@@ -227,13 +228,18 @@ public final class GlotianCorePlugin extends JavaPlugin {
                             packetEventsGhostMirror.handleIncomingGhostPacket(message);
                         }
                     }
+                    case PUBSUB_CONTROL -> {
+                        if (gridManager != null) {
+                            gridManager.handleControlMessage(message);
+                        }
+                    }
                     default -> {
                     }
                 }
             }
         });
 
-        pubSubConnection.async().subscribe(PUBSUB_BLOCKS, PUBSUB_GHOSTS);
+        pubSubConnection.async().subscribe(PUBSUB_BLOCKS, PUBSUB_GHOSTS, PUBSUB_CONTROL);
     }
 
     private void verifyWorldSeeds() {
