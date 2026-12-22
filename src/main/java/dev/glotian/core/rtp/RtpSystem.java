@@ -16,6 +16,7 @@ import org.bukkit.block.Biome;
 import org.bukkit.block.Block;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -28,28 +29,27 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 
-import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 public final class RtpSystem implements Listener {
 
     private static final LegacyComponentSerializer AMPERSAND = LegacyComponentSerializer.legacyAmpersand();
     private static final List<String> DIMENSIONS = List.of("overworld", "nether", "end");
-    private static final long COOLDOWN_MS = 150_000L;
-    private static final int MAX_ATTEMPTS = 40;
+    private static final String REDIS_CD_PREFIX = "glotian:rtp:cd:";
 
     private enum MenuType {
         RTP, QUEUE, TEST
+    }
+
+    private record DimBounds(String worldName, double minX, double maxX, int minY, int maxY, double minZ, double maxZ) {
     }
 
     private static final class MenuHolder implements InventoryHolder {
@@ -68,7 +68,7 @@ public final class RtpSystem implements Listener {
 
     private final GlotianCorePlugin plugin;
     private final Set<UUID> runningRtp = ConcurrentHashMap.newKeySet();
-    private final ConcurrentHashMap<UUID, Map<String, Long>> cooldowns = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Map<String, Long>> localCooldowns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, UUID> queues = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, ScheduledTask> menuRefreshTasks = new ConcurrentHashMap<>();
 
@@ -88,13 +88,17 @@ public final class RtpSystem implements Listener {
         menuRefreshTasks.clear();
         runningRtp.clear();
         queues.clear();
-        cooldowns.clear();
+        localCooldowns.clear();
     }
 
     private void registerCommands() {
         plugin.registerCommand(new Command("rtp", "Instant random teleport", "/rtp [overworld|nether|end]", List.of("wild")) {
             @Override
             public boolean execute(CommandSender sender, String label, String[] args) {
+                if (!plugin.getConfig().getBoolean("rtp.enabled", true)) {
+                    sender.sendMessage(color("&cRTP is currently disabled."));
+                    return true;
+                }
                 if (!sender.hasPermission("glotian.rtp")) {
                     sender.sendMessage(color("&cNo permission."));
                     return true;
@@ -120,6 +124,10 @@ public final class RtpSystem implements Listener {
         plugin.registerCommand(new Command("rtpqueue", "RTP PvP duel queue", "/rtpqueue [overworld|nether|end]", List.of("rtpq")) {
             @Override
             public boolean execute(CommandSender sender, String label, String[] args) {
+                if (!plugin.getConfig().getBoolean("rtp.enabled", true)) {
+                    sender.sendMessage(color("&cRTP Queue is currently disabled."));
+                    return true;
+                }
                 if (!sender.hasPermission("glotian.rtp")) {
                     sender.sendMessage(color("&cNo permission."));
                     return true;
@@ -172,31 +180,6 @@ public final class RtpSystem implements Listener {
     }
 
     // =========================================================================
-    // SETTINGS.TXT BRIDGE FOR METEORSMP
-    // =========================================================================
-
-    private String getRtpSettingProp(String key) {
-        File file = new File("plugins/MeteorSMP/settings.txt");
-        if (!file.exists()) {
-            return "";
-        }
-        try {
-            List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
-            for (String line : lines) {
-                int idx = line.indexOf('=');
-                if (idx > 0) {
-                    String k = line.substring(0, idx).trim();
-                    if (k.equals(key)) {
-                        return line.substring(idx + 1).trim();
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return "";
-    }
-
-    // =========================================================================
     // /RTP COMMAND & GUI
     // =========================================================================
 
@@ -218,19 +201,21 @@ public final class RtpSystem implements Listener {
             return;
         }
 
-        long now = System.currentTimeMillis();
-        Map<String, Long> playerCooldowns = cooldowns.computeIfAbsent(uuid, k -> new ConcurrentHashMap<>());
-        Long lastUse = playerCooldowns.get(dim);
-        if (lastUse != null && (now - lastUse) < COOLDOWN_MS) {
-            long totalSecs = Math.max(0L, (COOLDOWN_MS - (now - lastUse)) / 1000L);
-            long mins = totalSecs / 60L;
-            long secs = totalSecs % 60L;
-            String timeLeft = mins > 0 ? (mins + "m " + secs + "s") : (secs + "s");
-            player.sendMessage(color("&c[&8ʀᴛᴘ&c] &7You must wait &e" + timeLeft + " &7before using RTP in &e" + dim + " &7again!"));
-            return;
+        long cooldownMs = Math.max(0L, plugin.getConfig().getLong("rtp.cooldown-seconds", 150L)) * 1000L;
+        if (cooldownMs > 0L) {
+            long remainingMs = checkRemainingCooldownMs(uuid, dim, cooldownMs);
+            if (remainingMs > 0L) {
+                long totalSecs = Math.max(1L, remainingMs / 1000L);
+                long mins = totalSecs / 60L;
+                long secs = totalSecs % 60L;
+                String timeLeft = mins > 0 ? (mins + "m " + secs + "s") : (secs + "s");
+                player.sendMessage(color("&c[&8ʀᴛᴘ&c] &7You must wait &e" + timeLeft + " &7before using RTP in &e" + dim + " &7again!"));
+                return;
+            }
         }
 
-        World targetWorld = resolveWorld(dim);
+        DimBounds cfgBounds = readDimensionBounds(dim);
+        World targetWorld = Bukkit.getWorld(cfgBounds.worldName());
         if (targetWorld == null) {
             player.sendMessage(color("&c[&8ʀᴛᴘ&c] Error: Destination world '" + dim + "' not found!"));
             return;
@@ -243,35 +228,40 @@ public final class RtpSystem implements Listener {
         player.sendMessage(color("&a[&8ʀᴛᴘ&a] &7Finding safe location in &e" + dim + "&7..."));
 
         GridManager grid = plugin.getGridManager();
-        double[] defaultRange = dimensionRange(dim);
-
-        List<GridManager.GridRegion> healthyRegions = grid.getRegionsForWorld(targetWorld.getName()).stream()
-                .filter(r -> grid.isShardHealthyAndOpen(r.shardId()))
-                .toList();
+        boolean allowCrossShard = plugin.getConfig().getBoolean("rtp.allow-cross-shard", true);
+        int maxAttempts = Math.max(1, plugin.getConfig().getInt("rtp.max-attempts", 40));
 
         GridManager.GridRegion chosenRegion = null;
-        if (!healthyRegions.isEmpty()) {
-            // Prefer own shard if healthy so there is no unnecessary cross-shard transfer, or pick randomly across healthy shards
-            chosenRegion = healthyRegions.get(ThreadLocalRandom.current().nextInt(healthyRegions.size()));
-        } else {
+        if (allowCrossShard) {
+            List<GridManager.GridRegion> healthyIntersecting = grid.getRegionsForWorld(targetWorld.getName()).stream()
+                    .filter(r -> grid.isShardHealthyAndOpen(r.shardId()))
+                    .filter(r -> regionsOverlap(r, cfgBounds))
+                    .toList();
+            if (!healthyIntersecting.isEmpty()) {
+                chosenRegion = healthyIntersecting.get(ThreadLocalRandom.current().nextInt(healthyIntersecting.size()));
+            }
+        }
+        if (chosenRegion == null) {
             chosenRegion = grid.getOwnRegion(targetWorld.getName()).orElse(null);
         }
 
-        if (chosenRegion != null && !chosenRegion.shardId().equalsIgnoreCase(plugin.getShardId())) {
-            double[] bounds = computeBoundedRange(chosenRegion, defaultRange[0], defaultRange[1]);
-            double rx = ThreadLocalRandom.current().nextDouble(bounds[0], bounds[1]);
-            double rz = ThreadLocalRandom.current().nextDouble(bounds[2], bounds[3]);
+        double[] searchBox = intersectRegionWithBounds(chosenRegion, cfgBounds);
+
+        if (chosenRegion != null && allowCrossShard
+                && !chosenRegion.shardId().equalsIgnoreCase(plugin.getShardId())
+                && grid.isShardHealthyAndOpen(chosenRegion.shardId())) {
+            double rx = ThreadLocalRandom.current().nextDouble(searchBox[0], searchBox[1]);
+            double rz = ThreadLocalRandom.current().nextDouble(searchBox[2], searchBox[3]);
             Location remoteTarget = new Location(targetWorld, rx, AtomicTransferEngine.SENTINEL_SAFE_Y, rz,
                     player.getLocation().getYaw(), player.getLocation().getPitch());
 
             String targetShard = chosenRegion.shardId().toLowerCase(Locale.ROOT);
             player.sendMessage(color("&aꜰᴏᴜɴᴅ ᴀ ѕᴀꜰᴇ ѕᴘᴏᴛ ᴛᴇʟᴇᴘᴏʀᴛɪɴɢ..."));
-            startRtpCountdown(player, dim, remoteTarget, targetShard);
+            startRtpCountdown(player, dim, remoteTarget, targetShard, cooldownMs);
             return;
         }
 
-        double[] bounds = computeBoundedRange(chosenRegion, defaultRange[0], defaultRange[1]);
-        findSafeLocationAsync(targetWorld, dim, bounds, 0, safeLoc -> {
+        findSafeLocationAsync(targetWorld, dim, cfgBounds, searchBox, maxAttempts, 0, safeLoc -> {
             if (!player.isOnline()) {
                 runningRtp.remove(uuid);
                 return;
@@ -287,15 +277,15 @@ public final class RtpSystem implements Listener {
                     return;
                 }
                 player.sendMessage(color("&aꜰᴏᴜɴᴅ ᴀ ѕᴀꜰᴇ ѕᴘᴏᴛ ᴛᴇʟᴇᴘᴏʀᴛɪɴɢ..."));
-                startRtpCountdown(player, dim, safeLoc, null);
+                startRtpCountdown(player, dim, safeLoc, null, cooldownMs);
             }, () -> runningRtp.remove(uuid));
         });
     }
 
-    private void startRtpCountdown(Player player, String dim, Location destination, String remoteShardId) {
+    private void startRtpCountdown(Player player, String dim, Location destination, String remoteShardId, long cooldownMs) {
         UUID uuid = player.getUniqueId();
         Location startLoc = player.getLocation().clone();
-        final int[] remaining = {5};
+        final int[] remaining = {Math.max(1, plugin.getConfig().getInt("rtp.countdown-seconds", 5))};
 
         player.getScheduler().runAtFixedRate(plugin, task -> {
             if (!player.isOnline()) {
@@ -314,7 +304,7 @@ public final class RtpSystem implements Listener {
 
             if (remaining[0] <= 0) {
                 task.cancel();
-                performRtpTeleport(player, dim, destination, remoteShardId);
+                performRtpTeleport(player, dim, destination, remoteShardId, cooldownMs);
                 return;
             }
 
@@ -324,14 +314,13 @@ public final class RtpSystem implements Listener {
         }, () -> runningRtp.remove(uuid), 1L, 20L);
     }
 
-    private void performRtpTeleport(Player player, String dim, Location destination, String remoteShardId) {
+    private void performRtpTeleport(Player player, String dim, Location destination, String remoteShardId, long cooldownMs) {
         UUID uuid = player.getUniqueId();
         for (PotionEffect effect : new ArrayList<>(player.getActivePotionEffects())) {
             player.removePotionEffect(effect.getType());
         }
         player.stopAllSounds();
-
-        cooldowns.computeIfAbsent(uuid, k -> new ConcurrentHashMap<>()).put(dim, System.currentTimeMillis());
+        markCooldown(uuid, dim, cooldownMs);
 
         if (remoteShardId != null) {
             runningRtp.remove(uuid);
@@ -356,6 +345,46 @@ public final class RtpSystem implements Listener {
                 }
             });
         });
+    }
+
+    private long checkRemainingCooldownMs(UUID uuid, String dim, long cooldownMs) {
+        long now = System.currentTimeMillis();
+        Map<String, Long> map = localCooldowns.get(uuid);
+        if (map != null) {
+            Long last = map.get(dim);
+            if (last != null) {
+                long rem = cooldownMs - (now - last);
+                if (rem > 0L) {
+                    return rem;
+                }
+            }
+        }
+        try {
+            String raw = plugin.getRedisSync().get(REDIS_CD_PREFIX + uuid + ":" + dim);
+            if (raw != null) {
+                long until = Long.parseLong(raw);
+                if (until > now) {
+                    localCooldowns.computeIfAbsent(uuid, k -> new ConcurrentHashMap<>())
+                            .put(dim, until - cooldownMs);
+                    return until - now;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return 0L;
+    }
+
+    private void markCooldown(UUID uuid, String dim, long cooldownMs) {
+        if (cooldownMs <= 0L) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        localCooldowns.computeIfAbsent(uuid, k -> new ConcurrentHashMap<>()).put(dim, now);
+        try {
+            long ttlSec = Math.max(1L, cooldownMs / 1000L);
+            plugin.getRedisAsync().setex(REDIS_CD_PREFIX + uuid + ":" + dim, ttlSec, Long.toString(now + cooldownMs));
+        } catch (Exception ignored) {
+        }
     }
 
     // =========================================================================
@@ -383,7 +412,8 @@ public final class RtpSystem implements Listener {
             return;
         }
 
-        World targetWorld = resolveWorld(dim);
+        DimBounds cfgBounds = readDimensionBounds(dim);
+        World targetWorld = Bukkit.getWorld(cfgBounds.worldName());
         if (targetWorld == null) {
             player.sendMessage(color("&c[&8ʀᴛᴘǫᴜᴇᴜᴇ&c] Error: The destination world for '" + dim + "' could not be found!"));
             return;
@@ -392,7 +422,7 @@ public final class RtpSystem implements Listener {
         if (queuedId != null) {
             Player opponent = Bukkit.getPlayer(queuedId);
             if (opponent != null && opponent.isOnline() && queues.remove(dim, queuedId)) {
-                startDuelSearch(player, opponent, dim, targetWorld);
+                startDuelSearch(player, opponent, dim, targetWorld, cfgBounds);
                 return;
             }
             queues.remove(dim, queuedId);
@@ -401,7 +431,7 @@ public final class RtpSystem implements Listener {
         queues.put(dim, uuid);
 
         for (Player p : Bukkit.getOnlinePlayers()) {
-            if ("true".equalsIgnoreCase(getRtpSettingProp("sword." + p.getUniqueId()))) {
+            if ("true".equalsIgnoreCase(plugin.readBridgeSetting("sword." + p.getUniqueId()))) {
                 p.sendMessage(color("&e[&8ʀᴛᴘǫᴜᴇᴜᴇ&e] &b" + player.getName() + " &fhas joined the &e" + dim
                         + " &fRTP queue! Type &a/rtpqueue " + dim + " &fto duel them!"));
             }
@@ -411,15 +441,15 @@ public final class RtpSystem implements Listener {
         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 0.5f, 2.0f);
     }
 
-    private void startDuelSearch(Player player, Player opponent, String dim, World targetWorld) {
+    private void startDuelSearch(Player player, Player opponent, String dim, World targetWorld, DimBounds cfgBounds) {
         opponent.sendMessage(color("&a[&8ʀᴛᴘǫᴜᴇᴜᴇ&a] &e" + player.getName() + " &fhas joined your &e" + dim + " &fqueue! Finding arena & biome..."));
         player.sendMessage(color("&a[&8ʀᴛᴘǫᴜᴇᴜᴇ&a] &fMatch found against &e" + opponent.getName() + " &fin the &e" + dim + "&f! Finding arena & biome..."));
 
         GridManager.GridRegion ownRegion = plugin.getGridManager().getOwnRegion(targetWorld.getName()).orElse(null);
-        double[] defaultRange = dimensionRange(dim);
-        double[] bounds = computeBoundedRange(ownRegion, defaultRange[0], defaultRange[1]);
+        double[] searchBox = intersectRegionWithBounds(ownRegion, cfgBounds);
+        int maxAttempts = Math.max(1, plugin.getConfig().getInt("rtp.max-attempts", 40));
 
-        findSafeLocationAsync(targetWorld, dim, bounds, 0, arenaLoc -> {
+        findSafeLocationAsync(targetWorld, dim, cfgBounds, searchBox, maxAttempts, 0, arenaLoc -> {
             if (arenaLoc == null) {
                 if (player.isOnline()) player.sendMessage(color("&cᴄᴏᴜʟᴅɴᴛ ꜰɪɴᴅ ᴀ ѕᴀꜰᴇ ѕᴘᴏᴛ."));
                 if (opponent.isOnline()) opponent.sendMessage(color("&cᴄᴏᴜʟᴅɴᴛ ꜰɪɴᴅ ᴀ ѕᴀꜰᴇ ѕᴘᴏᴛ."));
@@ -435,7 +465,7 @@ public final class RtpSystem implements Listener {
     }
 
     private void startDuelCountdown(Player player, Player opponent, String dim, Location arenaLoc, String biomeText) {
-        final int[] countdown = {10};
+        final int[] countdown = {Math.max(1, plugin.getConfig().getInt("rtp.queue-countdown-seconds", 10))};
 
         Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, task -> {
             if (!player.isOnline()) {
@@ -493,7 +523,7 @@ public final class RtpSystem implements Listener {
                 duelist.getScheduler().run(plugin, t2 -> {
                     duelist.setFallDistance(0.0f);
                     duelist.playSound(duelist.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.8f, 1.0f);
-                    if ("true".equalsIgnoreCase(getRtpSettingProp("jukebox." + duelist.getUniqueId()))) {
+                    if ("true".equalsIgnoreCase(plugin.readBridgeSetting("jukebox." + duelist.getUniqueId()))) {
                         duelist.playSound(duelist.getLocation(), disc, 1.5f, 1.0f);
                     }
                     duelist.sendMessage(color("&c&lFIGHT! &7Teleported to a &e" + biomeText + " &7wilderness arena in &e" + dim + "&7!"));
@@ -503,49 +533,39 @@ public final class RtpSystem implements Listener {
     }
 
     // =========================================================================
-    // FOLIA-SAFE ASYNC LOCATION SEARCH
+    // FOLIA-SAFE ASYNC SEARCH WITH MIN/MAX X, Y, Z CONFIG BOUNDS
     // =========================================================================
 
-    private void findSafeLocationAsync(World world, String dim, double[] bounds, int attempt,
-                                       java.util.function.Consumer<Location> callback) {
-        if (attempt >= MAX_ATTEMPTS) {
+    private void findSafeLocationAsync(World world, String dim, DimBounds cfgBounds, double[] searchBox,
+                                       int maxAttempts, int attempt, Consumer<Location> callback) {
+        if (attempt >= maxAttempts) {
             callback.accept(null);
             return;
         }
 
-        int rx = (int) Math.floor(ThreadLocalRandom.current().nextDouble(bounds[0], bounds[1]));
-        int rz = (int) Math.floor(ThreadLocalRandom.current().nextDouble(bounds[2], bounds[3]));
+        int rx = (int) Math.floor(ThreadLocalRandom.current().nextDouble(searchBox[0], searchBox[1]));
+        int rz = (int) Math.floor(ThreadLocalRandom.current().nextDouble(searchBox[2], searchBox[3]));
 
         world.getChunkAtAsync(rx >> 4, rz >> 4).whenComplete((chunk, err) -> {
             if (err != null || chunk == null) {
-                findSafeLocationAsync(world, dim, bounds, attempt + 1, callback);
+                findSafeLocationAsync(world, dim, cfgBounds, searchBox, maxAttempts, attempt + 1, callback);
                 return;
             }
-            Location found = checkColumnSafe(world, dim, rx, rz);
+            Location found = checkColumnSafe(world, dim, cfgBounds, rx, rz);
             if (found != null) {
                 callback.accept(found);
             } else {
-                findSafeLocationAsync(world, dim, bounds, attempt + 1, callback);
+                findSafeLocationAsync(world, dim, cfgBounds, searchBox, maxAttempts, attempt + 1, callback);
             }
         });
     }
 
-    private Location checkColumnSafe(World world, String dim, int x, int z) {
-        if ("overworld".equals(dim)) {
-            int topY = world.getHighestBlockYAt(x, z);
-            if (topY <= world.getMinHeight()) {
-                return null;
-            }
-            Block highest = world.getBlockAt(x, topY, z);
-            Material mat = highest.getType();
-            if (mat == Material.WATER || mat == Material.LAVA || highest.isLiquid()) {
-                return null;
-            }
-            return new Location(world, x + 0.5, topY + 1.0, z + 0.5);
-        }
+    private Location checkColumnSafe(World world, String dim, DimBounds cfgBounds, int x, int z) {
+        int minY = Math.max(world.getMinHeight() + 1, cfgBounds.minY());
+        int maxY = Math.min(world.getMaxHeight() - 2, cfgBounds.maxY());
 
         if ("nether".equals(dim)) {
-            for (int y = 90; y >= 35; y--) {
+            for (int y = maxY; y >= minY; y--) {
                 Block ground = world.getBlockAt(x, y, z);
                 if (ground.getType() == Material.NETHERRACK) {
                     Block feet = world.getBlockAt(x, y + 1, z);
@@ -559,14 +579,21 @@ public final class RtpSystem implements Listener {
         }
 
         int topY = world.getHighestBlockYAt(x, z);
-        if (topY <= world.getMinHeight()) {
+        if (topY < minY || topY > maxY) {
             return null;
         }
         Block highest = world.getBlockAt(x, topY, z);
-        if (highest.getType() == Material.END_STONE) {
-            return new Location(world, x + 0.5, topY + 1.0, z + 0.5);
+        if ("end".equals(dim)) {
+            return highest.getType() == Material.END_STONE
+                    ? new Location(world, x + 0.5, topY + 1.0, z + 0.5)
+                    : null;
         }
-        return null;
+
+        Material mat = highest.getType();
+        if (mat == Material.WATER || mat == Material.LAVA || highest.isLiquid()) {
+            return null;
+        }
+        return new Location(world, x + 0.5, topY + 1.0, z + 0.5);
     }
 
     private boolean isLavaFreeRadius2(World world, int cx, int cy, int cz) {
@@ -582,17 +609,53 @@ public final class RtpSystem implements Listener {
         return true;
     }
 
-    private double[] dimensionRange(String dim) {
-        return switch (dim) {
-            case "nether" -> new double[]{-1500.0, 1500.0};
-            case "end" -> new double[]{-1250.0, 1250.0};
-            default -> new double[]{-18500.0, 18500.0};
+    private DimBounds readDimensionBounds(String dim) {
+        String defaultWorld = switch (dim) {
+            case "nether" -> "world_nether";
+            case "end" -> "world_the_end";
+            default -> "world";
         };
+        double defMinXZ = switch (dim) {
+            case "nether" -> -1500.0;
+            case "end" -> -1250.0;
+            default -> -18500.0;
+        };
+        double defMaxXZ = -defMinXZ;
+        int defMinY = switch (dim) {
+            case "nether" -> 35;
+            case "end" -> 40;
+            default -> -64;
+        };
+        int defMaxY = switch (dim) {
+            case "nether" -> 90;
+            case "end" -> 128;
+            default -> 320;
+        };
+
+        ConfigurationSection sec = plugin.getConfig().getConfigurationSection("rtp.dimensions." + dim);
+        if (sec == null) {
+            return new DimBounds(defaultWorld, defMinXZ, defMaxXZ, defMinY, defMaxY, defMinXZ, defMaxXZ);
+        }
+        return new DimBounds(
+                sec.getString("world", defaultWorld),
+                sec.getDouble("minX", defMinXZ),
+                sec.getDouble("maxX", defMaxXZ),
+                sec.getInt("minY", defMinY),
+                sec.getInt("maxY", defMaxY),
+                sec.getDouble("minZ", defMinXZ),
+                sec.getDouble("maxZ", defMaxXZ)
+        );
     }
 
-    private double[] computeBoundedRange(GridManager.GridRegion region, double minCoord, double maxCoord) {
+    private boolean regionsOverlap(GridManager.GridRegion region, DimBounds bounds) {
+        double margin = 24.0;
+        return Math.max(region.minX() + margin, bounds.minX()) < Math.min(region.maxX() - margin, bounds.maxX())
+                && Math.max(region.minZ() + margin, bounds.minZ()) < Math.min(region.maxZ() - margin, bounds.maxZ());
+    }
+
+    private double[] intersectRegionWithBounds(GridManager.GridRegion region, DimBounds bounds) {
         if (region == null) {
-            return new double[]{minCoord, maxCoord, minCoord, maxCoord};
+            return new double[]{bounds.minX(), bounds.maxX(), bounds.minZ(), bounds.maxZ()};
         }
         double margin = 24.0;
         double rMinX = region.minX() + margin;
@@ -600,10 +663,10 @@ public final class RtpSystem implements Listener {
         double rMinZ = region.minZ() + margin;
         double rMaxZ = region.maxZ() - margin;
 
-        double minX = Math.max(rMinX, minCoord);
-        double maxX = Math.min(rMaxX, maxCoord);
-        double minZ = Math.max(rMinZ, minCoord);
-        double maxZ = Math.min(rMaxZ, maxCoord);
+        double minX = Math.max(rMinX, bounds.minX());
+        double maxX = Math.min(rMaxX, bounds.maxX());
+        double minZ = Math.max(rMinZ, bounds.minZ());
+        double maxZ = Math.min(rMaxZ, bounds.maxZ());
 
         if (minX >= maxX) {
             minX = rMinX;
@@ -614,14 +677,6 @@ public final class RtpSystem implements Listener {
             maxZ = rMaxZ;
         }
         return new double[]{minX, maxX, minZ, maxZ};
-    }
-
-    private World resolveWorld(String dim) {
-        return switch (dim) {
-            case "nether" -> Bukkit.getWorld("world_nether");
-            case "end" -> Bukkit.getWorld("world_the_end");
-            default -> Bukkit.getWorld("world");
-        };
     }
 
     // =========================================================================
@@ -682,9 +737,9 @@ public final class RtpSystem implements Listener {
 
     private void populateRtpMenu(Player player, Inventory inv) {
         int ping = player.getPing();
-        int ow = worldCount("world");
-        int nether = worldCount("world_nether");
-        int end = worldCount("world_the_end");
+        int ow = worldCount(readDimensionBounds("overworld").worldName());
+        int nether = worldCount(readDimensionBounds("nether").worldName());
+        int end = worldCount(readDimensionBounds("end").worldName());
 
         inv.setItem(11, makeItem(Material.GRASS_BLOCK, "&b&lᴏᴠᴇʀᴡᴏʀʟᴅ", List.of(
                 "&7Click to instantly teleport",
@@ -717,9 +772,9 @@ public final class RtpSystem implements Listener {
 
     private void populateQueueMenu(Player player, Inventory inv) {
         int ping = player.getPing();
-        int ow = worldCount("world");
-        int nether = worldCount("world_nether");
-        int end = worldCount("world_the_end");
+        int ow = worldCount(readDimensionBounds("overworld").worldName());
+        int nether = worldCount(readDimensionBounds("nether").worldName());
+        int end = worldCount(readDimensionBounds("end").worldName());
 
         inv.setItem(11, makeItem(Material.GRASS_BLOCK, "&b&lᴏᴠᴇʀᴡᴏʀʟᴅ", List.of(
                 "&7Queue for an Overworld arena.",
