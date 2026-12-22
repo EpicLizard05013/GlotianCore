@@ -164,7 +164,6 @@ public final class AtomicTransferEngine implements Listener {
                             vehicle.remove();
                         }
 
-
                         player.getInventory().clear();
                         player.getEnderChest().clear();
                         player.updateInventory();
@@ -237,7 +236,6 @@ public final class AtomicTransferEngine implements Listener {
                 snapshot.pitch()
         );
 
-
         Optional<GridManager.GridRegion> ownRegion = plugin.getGridManager().getOwnRegion(world.getName());
         if (ownRegion.isPresent()) {
             GridManager.GridRegion r = ownRegion.get();
@@ -248,11 +246,9 @@ public final class AtomicTransferEngine implements Listener {
             else if (exactLoc.getZ() >= r.maxZ()) exactLoc.setZ(r.maxZ() - 3.0);
         }
 
-
         plugin.getStateSerializer().applyImmediatePlayerState(player, snapshot);
 
         postTransferGraceMs.put(uuid, System.currentTimeMillis() + 3500L);
-
 
         final Location finalDest = exactLoc;
         Bukkit.getRegionScheduler().run(plugin, finalDest, regionTask -> {
@@ -269,24 +265,18 @@ public final class AtomicTransferEngine implements Listener {
                     if (!player.isOnline()) return;
 
                     player.setFallDistance(0.0f);
-                    // Prevent vertical rocket bounce
                     double vy = Math.max(-0.8, Math.min(0.2, snapshot.vy()));
                     player.setVelocity(new Vector(snapshot.vx(), vy, snapshot.vz()));
 
                     if (snapshot.gliding()) player.setGliding(true);
                     if (snapshot.sprinting()) player.setSprinting(true);
 
-                    // Release Redis lock
                     plugin.getRedisAsync().del(LOCK_KEY_PREFIX + uuid);
                 }, null, 1L);
             });
         });
     }
 
-    /**
-     * Snapshot saved by the spawn-location event, or (if that event never fired, which happens on newer
-     * Paper/Folia builds) read straight from Redis now so the player still lands at the right coordinates.
-     */
     private PlayerStateSerializer.TransferSnapshot resolveArrivalSnapshot(Player player, UUID uuid) {
         PlayerStateSerializer.TransferSnapshot pending = pendingArrivalSnapshots.remove(uuid);
         if (pending != null) {
@@ -295,7 +285,6 @@ public final class AtomicTransferEngine implements Listener {
         return consumeTransferSnapshot(player.getName(), uuid);
     }
 
-    /** Reads and deletes the handoff snapshot from Redis. Also works on Redis older than 6.2 (no GETDEL). */
     private PlayerStateSerializer.TransferSnapshot consumeTransferSnapshot(String playerName, UUID uuid) {
         String transferKey = TRANSFER_KEY_PREFIX + uuid;
         String rawPayload;
@@ -303,7 +292,6 @@ public final class AtomicTransferEngine implements Listener {
             try {
                 rawPayload = plugin.getRedisSync().getdel(transferKey);
             } catch (Exception getdelUnsupported) {
-                // Redis < 6.2 has no GETDEL: fall back to GET + DEL
                 rawPayload = plugin.getRedisSync().get(transferKey);
                 if (rawPayload != null) {
                     plugin.getRedisSync().del(transferKey);
@@ -326,7 +314,6 @@ public final class AtomicTransferEngine implements Listener {
         }
     }
 
-    /** Helps find this bug in the console: a player joined here but is standing in another shard's area. */
     private void warnIfOutsideOwnRegion(Player player) {
         Location loc = player.getLocation();
         if (loc.getWorld() == null) {
