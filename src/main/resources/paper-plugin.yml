@@ -27,5 +27,20 @@ permissions:
     description: Bypass shard maintenance entry restrictions and knockback
     default: op
   glotian.rtp:
-    description: Use /rtp to teleport to a random safe location
+    description: Use /rtp, /rtpqueue, and RTP test menus
     default: true
+  glotian.home:
+    description: Use /home, /sethome, and /delhome
+    default: true
+  donutsmp.homes.4:
+    description: Allow up to 4 homes
+    default: false
+  donutsmp.homes.5:
+    description: Allow up to 5 homes
+    default: false
+  glotian.tpa:
+    description: Use /tpa, /tpahere, /tpaccept, and /tpadeny
+    default: true
+  staff.lastlocation:
+    description: Check a player's last known location with /lastlocation
+    default: op
