@@ -363,21 +363,21 @@ public final class GridManager implements Listener {
                 if (other.shardId().equalsIgnoreCase(own.shardId())) {
                     continue;
                 }
-                double zMin = Math.min(own.minZ(), other.minZ()) - 32.0;
-                double zMax = Math.max(own.maxZ(), other.maxZ()) + 32.0;
-                double xMin = Math.min(own.minX(), other.minX()) - 32.0;
-                double xMax = Math.max(own.maxX(), other.maxX()) + 32.0;
+                double zMin = Math.max(own.minZ(), other.minZ());
+                double zMax = Math.min(own.maxZ(), other.maxZ());
+                double xMin = Math.max(own.minX(), other.minX());
+                double xMax = Math.min(own.maxX(), other.maxX());
 
-                if (Math.abs(own.maxX() - other.minX()) < 1.0) {
+                if (Math.abs(own.maxX() - other.minX()) < 1.0 && zMin < zMax) {
                     seams.add(new Seam(SeamProbe.Axis.X, own.maxX(), -1.0, other.shardId(), zMin, zMax));
                 }
-                if (Math.abs(own.minX() - other.maxX()) < 1.0) {
+                if (Math.abs(own.minX() - other.maxX()) < 1.0 && zMin < zMax) {
                     seams.add(new Seam(SeamProbe.Axis.X, own.minX(), 1.0, other.shardId(), zMin, zMax));
                 }
-                if (Math.abs(own.maxZ() - other.minZ()) < 1.0) {
+                if (Math.abs(own.maxZ() - other.minZ()) < 1.0 && xMin < xMax) {
                     seams.add(new Seam(SeamProbe.Axis.Z, own.maxZ(), -1.0, other.shardId(), xMin, xMax));
                 }
-                if (Math.abs(own.minZ() - other.maxZ()) < 1.0) {
+                if (Math.abs(own.minZ() - other.maxZ()) < 1.0 && xMin < xMax) {
                     seams.add(new Seam(SeamProbe.Axis.Z, own.minZ(), 1.0, other.shardId(), xMin, xMax));
                 }
             }
