@@ -56,7 +56,6 @@ public final class BorderBlockMirror implements Listener {
     public void shutdown() {
     }
 
-
     public boolean isBlockInsideOwnShard(Location loc) {
         if (loc == null || loc.getWorld() == null) {
             return false;
@@ -84,7 +83,6 @@ public final class BorderBlockMirror implements Listener {
             ));
             return;
         }
-
 
         if (isWithinBorderMirrorRange(block.getLocation())) {
             publishSingle(block.getLocation(), Material.AIR.createBlockData().getAsString());
@@ -137,7 +135,6 @@ public final class BorderBlockMirror implements Listener {
             }
         }
     }
-
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockBurn(BlockBurnEvent event) {
@@ -192,9 +189,6 @@ public final class BorderBlockMirror implements Listener {
         publishExplosionBatch(event.getLocation().getWorld(), event.blockList());
     }
 
-    /**
-     * Prevents explosions from removing blocks on the other side of the seam line.
-     */
     private void filterExplosionBlocks(List<Block> blocks) {
         Iterator<Block> it = blocks.iterator();
         while (it.hasNext()) {
