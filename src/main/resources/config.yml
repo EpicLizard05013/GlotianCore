@@ -191,3 +191,7 @@ update-checker:
   interval-hours: 6
   # true = ignore alpha and beta versions
   release-only: false
+
+# Money and shards stored in Redis, shared by every shard
+economy:
+  enabled: true
