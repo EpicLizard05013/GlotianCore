@@ -3,12 +3,13 @@
 # ==============================================================================
 
 shard:
-  # Unique Velocity backend server ID for THIS instance (shard-1 to shard-9)
+  # Unique Velocity backend server ID for THIS instance (shard-1 to shard-4)
+  # Change this on each server folder: shard-1, shard-2, shard-3, shard-4
   id: "shard-1"
-  display-name: "Shard #1 (Central)"
+  display-name: "Shard #1 (Spawn / West)"
   max-players: 200
   # Expected world seed across all shards (logs SEVERE mismatch warning on startup)
-  expected-seed: 0
+  expected-seed: -739482615092847163
 
 redis:
   host: "127.0.0.1"
@@ -38,152 +39,75 @@ seam:
   particle-red: "#FF2222"
   container-lock-distance: 4.0
 
-# [1][2][3]
-# [4][5][6]
-# [7][8][9]
-# shard-5 is the centre (spawn). Use /glotian calc <size> [across] for other sizes.
+# 4-Shard Non-Overlapping X-Strip Layout:
+# [shard-1: <= 25000] | [shard-2: 25000..50000] | [shard-3: 50000..75000] | [shard-4: >= 75000]
 grid:
   auto-scale-nether: true
   nether-ratio: 8.0
   worlds:
     world:
       shard-1:
-        minX: -37500.0
-        maxX: -12500.0
-        minZ: -37500.0
-        maxZ: -12500.0
+        minX: -1000000.0
+        maxX: 25000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
       shard-2:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: -37500.0
-        maxZ: -12500.0
+        minX: 25000.0
+        maxX: 50000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
       shard-3:
-        minX: 12500.0
-        maxX: 37500.0
-        minZ: -37500.0
-        maxZ: -12500.0
+        minX: 50000.0
+        maxX: 75000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
       shard-4:
-        minX: -37500.0
-        maxX: -12500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-5:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-6:
-        minX: 12500.0
-        maxX: 37500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-7:
-        minX: -37500.0
-        maxX: -12500.0
-        minZ: 12500.0
-        maxZ: 37500.0
-      shard-8:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: 12500.0
-        maxZ: 37500.0
-      shard-9:
-        minX: 12500.0
-        maxX: 37500.0
-        minZ: 12500.0
-        maxZ: 37500.0
+        minX: 75000.0
+        maxX: 1000000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
     world_nether:
       shard-1:
-        minX: -4687.5
-        maxX: -1562.5
-        minZ: -4687.5
-        maxZ: -1562.5
+        minX: -125000.0
+        maxX: 3125.0
+        minZ: -125000.0
+        maxZ: 125000.0
       shard-2:
-        minX: -1562.5
-        maxX: 1562.5
-        minZ: -4687.5
-        maxZ: -1562.5
+        minX: 3125.0
+        maxX: 6250.0
+        minZ: -125000.0
+        maxZ: 125000.0
       shard-3:
-        minX: 1562.5
-        maxX: 4687.5
-        minZ: -4687.5
-        maxZ: -1562.5
+        minX: 6250.0
+        maxX: 9375.0
+        minZ: -125000.0
+        maxZ: 125000.0
       shard-4:
-        minX: -4687.5
-        maxX: -1562.5
-        minZ: -1562.5
-        maxZ: 1562.5
-      shard-5:
-        minX: -1562.5
-        maxX: 1562.5
-        minZ: -1562.5
-        maxZ: 1562.5
-      shard-6:
-        minX: 1562.5
-        maxX: 4687.5
-        minZ: -1562.5
-        maxZ: 1562.5
-      shard-7:
-        minX: -4687.5
-        maxX: -1562.5
-        minZ: 1562.5
-        maxZ: 4687.5
-      shard-8:
-        minX: -1562.5
-        maxX: 1562.5
-        minZ: 1562.5
-        maxZ: 4687.5
-      shard-9:
-        minX: 1562.5
-        maxX: 4687.5
-        minZ: 1562.5
-        maxZ: 4687.5
+        minX: 9375.0
+        maxX: 125000.0
+        minZ: -125000.0
+        maxZ: 125000.0
     world_the_end:
       shard-1:
-        minX: -37500.0
-        maxX: -12500.0
-        minZ: -37500.0
-        maxZ: -12500.0
+        minX: -1000000.0
+        maxX: 25000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
       shard-2:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: -37500.0
-        maxZ: -12500.0
+        minX: 25000.0
+        maxX: 50000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
       shard-3:
-        minX: 12500.0
-        maxX: 37500.0
-        minZ: -37500.0
-        maxZ: -12500.0
+        minX: 50000.0
+        maxX: 75000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
       shard-4:
-        minX: -37500.0
-        maxX: -12500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-5:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-6:
-        minX: 12500.0
-        maxX: 37500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-7:
-        minX: -37500.0
-        maxX: -12500.0
-        minZ: 12500.0
-        maxZ: 37500.0
-      shard-8:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: 12500.0
-        maxZ: 37500.0
-      shard-9:
-        minX: 12500.0
-        maxX: 37500.0
-        minZ: 12500.0
-        maxZ: 37500.0
+        minX: 75000.0
+        maxX: 1000000.0
+        minZ: -1000000.0
+        maxZ: 1000000.0
 
 # Checks Modrinth for new versions and tells admins (glotian.admin) when they join
 update-checker:
