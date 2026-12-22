@@ -11,6 +11,7 @@ import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.EnderCrystal;
 import org.bukkit.entity.Entity;
@@ -36,8 +37,10 @@ import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -51,6 +54,10 @@ public final class SeamBoundaryEngine implements Listener {
     private final ConcurrentHashMap<UUID, Long> combatTagExpiryMs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, ScheduledTask> playerBoundaryTasks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Long> lastWarningMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Map<Location, Material>> shownWalls = new ConcurrentHashMap<>();
+
+    private boolean woolWall;
+    private double woolDistance;
 
     private long combatDurationMs;
     private double pushbackStrength;
@@ -69,6 +76,8 @@ public final class SeamBoundaryEngine implements Listener {
         this.combatDurationMs = cfg.getLong("combat.tag-duration-seconds", 15L) * 1000L;
         this.pushbackStrength = cfg.getDouble("combat.pushback-strength", 0.65);
         this.renderDistance = cfg.getDouble("seam.render-distance-blocks", 24.0);
+        this.woolWall = cfg.getBoolean("seam.wool-wall", true);
+        this.woolDistance = cfg.getDouble("seam.wool-distance-blocks", 8.0);
         this.containerLockDistance = cfg.getDouble("seam.container-lock-distance", 4.0);
         this.greenColor = parseHexColor(cfg.getString("seam.particle-green", "#00FF55"), Color.fromRGB(0x00, 0xFF, 0x55));
         this.redColor = parseHexColor(cfg.getString("seam.particle-red", "#FF2222"), Color.fromRGB(0xFF, 0x22, 0x22));
@@ -88,6 +97,7 @@ public final class SeamBoundaryEngine implements Listener {
         playerBoundaryTasks.clear();
         combatTagExpiryMs.clear();
         lastWarningMs.clear();
+        shownWalls.clear();
     }
 
     @EventHandler
@@ -104,6 +114,7 @@ public final class SeamBoundaryEngine implements Listener {
         }
         combatTagExpiryMs.remove(uuid);
         lastWarningMs.remove(uuid);
+        shownWalls.remove(uuid);
     }
 
     private void schedulePlayerTask(Player player) {
@@ -159,6 +170,7 @@ public final class SeamBoundaryEngine implements Listener {
             String regionShard = plugin.getGridManager().resolveRegionShard(loc);
             if (regionShard != null && !regionShard.equalsIgnoreCase(plugin.getShardId())
                     && (plugin.getGridManager().isMaintenance(regionShard) || !plugin.getGridManager().isShardOnline(regionShard))) {
+                updateWall(player, Map.of());
                 plugin.getAtomicTransferEngine().evacuatePlayerToSafeTerritory(player, regionShard);
                 return;
             }
@@ -166,11 +178,63 @@ public final class SeamBoundaryEngine implements Listener {
 
         GridManager.SeamProbe probe = plugin.getGridManager().probeNearestSeam(loc);
         if (!probe.nearSeam() || probe.distanceToSeam() > renderDistance) {
+            updateWall(player, Map.of());
             return;
         }
 
         boolean red = isBoundaryRed(player, probe.neighborShardId());
         renderVerticalSeamGrid(player, loc, probe, red);
+        updateWall(player, woolWall && probe.distanceToSeam() <= woolDistance
+                ? buildWall(loc, probe, red)
+                : Map.of());
+    }
+
+    private Map<Location, Material> buildWall(Location loc, GridManager.SeamProbe probe, boolean red) {
+        Map<Location, Material> wall = new HashMap<>();
+        Material wool = red ? Material.RED_WOOL : Material.LIME_WOOL;
+        boolean alongZ = probe.axis() == GridManager.SeamProbe.Axis.X;
+        int across = (int) Math.floor(probe.seamCoordinate() - probe.outwardNormal() * 0.5);
+        int center = (int) Math.floor(alongZ ? loc.getZ() : loc.getX());
+        int baseY = loc.getBlockY() + (red ? 0 : 3);
+
+        for (int along = center - 6; along <= center + 6; along++) {
+            if (Math.floorMod(along, 2) != 0) {
+                continue;
+            }
+            for (int y = baseY; y <= baseY + 4; y += 2) {
+                Location spot = new Location(loc.getWorld(),
+                        alongZ ? across : along, y, alongZ ? along : across);
+                if (Bukkit.isOwnedByCurrentRegion(spot)
+                        && spot.getWorld().isChunkLoaded(spot.getBlockX() >> 4, spot.getBlockZ() >> 4)
+                        && spot.getBlock().getType().isAir()) {
+                    wall.put(spot, wool);
+                }
+            }
+        }
+        return wall;
+    }
+
+    private void updateWall(Player player, Map<Location, Material> wall) {
+        Map<Location, Material> old = shownWalls.getOrDefault(player.getUniqueId(), Map.of());
+
+        for (Location spot : old.keySet()) {
+            if (!wall.containsKey(spot) && spot.getWorld().equals(player.getWorld())
+                    && Bukkit.isOwnedByCurrentRegion(spot)) {
+                BlockData real = spot.getBlock().getBlockData();
+                player.sendBlockChange(spot, real);
+            }
+        }
+        wall.forEach((spot, material) -> {
+            if (old.get(spot) != material) {
+                player.sendBlockChange(spot, material.createBlockData());
+            }
+        });
+
+        if (wall.isEmpty()) {
+            shownWalls.remove(player.getUniqueId());
+        } else {
+            shownWalls.put(player.getUniqueId(), wall);
+        }
     }
 
     private void renderVerticalSeamGrid(Player player, Location loc, GridManager.SeamProbe probe, boolean red) {
