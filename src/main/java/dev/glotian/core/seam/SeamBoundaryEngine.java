@@ -26,7 +26,7 @@ import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.entity.EntityDamageByBlockEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
-import org.bukkit.event.entity.ProjectileHitEvent;
+import org.bukkit.event.ProjectileHitEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -38,10 +38,14 @@ import org.bukkit.util.Vector;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class SeamBoundaryEngine implements Listener {
+
+    public static final String MSG_MAINTENANCE = "The place you're trying to go is on maintenance, try again later.";
+    public static final String PERM_MAINT_BYPASS = "glotiancore.maintenance.bypass";
 
     private final GlotianCorePlugin plugin;
     private final ConcurrentHashMap<UUID, Long> combatTagExpiryMs = new ConcurrentHashMap<>();
@@ -151,6 +155,15 @@ public final class SeamBoundaryEngine implements Listener {
         }
 
         Location loc = player.getLocation();
+        if (loc.getWorld() != null && !player.hasPermission(PERM_MAINT_BYPASS)) {
+            String regionShard = plugin.getGridManager().resolveRegionShard(loc);
+            if (regionShard != null && !regionShard.equalsIgnoreCase(plugin.getShardId())
+                    && (plugin.getGridManager().isMaintenance(regionShard) || !plugin.getGridManager().isShardOnline(regionShard))) {
+                plugin.getAtomicTransferEngine().evacuatePlayerToSafeTerritory(player, regionShard);
+                return;
+            }
+        }
+
         GridManager.SeamProbe probe = plugin.getGridManager().probeNearestSeam(loc);
         if (!probe.nearSeam() || probe.distanceToSeam() > renderDistance) {
             return;
@@ -210,6 +223,9 @@ public final class SeamBoundaryEngine implements Listener {
         if (neighborShardId == null) {
             return true;
         }
+        if (plugin.getGridManager().isMaintenance(neighborShardId)) {
+            return !player.hasPermission(PERM_MAINT_BYPASS);
+        }
         return !plugin.getGridManager().isShardHealthyAndOpen(neighborShardId);
     }
 
@@ -233,23 +249,35 @@ public final class SeamBoundaryEngine implements Listener {
             return false;
         }
 
+        if (plugin.getGridManager().isMaintenance(targetShard)) {
+            if (player.hasPermission(PERM_MAINT_BYPASS) && plugin.getGridManager().isShardOnline(targetShard)) {
+                return false;
+            }
+            return true;
+        }
+
         return !plugin.getGridManager().isShardHealthyAndOpen(targetShard);
     }
 
     public void applyRedWallPushback(Player player, Location safeFrom) {
+        applyRedWallPushback(player, safeFrom, null);
+    }
+
+    public void applyRedWallPushback(Player player, Location safeFrom, String explicitTargetShard) {
         GridManager.SeamProbe probe = plugin.getGridManager().probeNearestSeam(safeFrom);
-        Vector push;
+        Vector launch;
         if (probe.nearSeam()) {
-            push = probe.axis() == GridManager.SeamProbe.Axis.X
-                    ? new Vector(probe.outwardNormal() * pushbackStrength, 0.14, 0.0)
-                    : new Vector(0.0, 0.14, probe.outwardNormal() * pushbackStrength);
+            double norm = probe.outwardNormal();
+            launch = probe.axis() == GridManager.SeamProbe.Axis.X
+                    ? new Vector(norm * 2.3, 0.45, 0.0)
+                    : new Vector(0.0, 0.45, norm * 2.3);
         } else {
-            Vector dir = safeFrom.getDirection().multiply(-pushbackStrength);
-            dir.setY(0.14);
-            push = dir;
+            Vector dir = safeFrom.getDirection().multiply(-2.3);
+            dir.setY(0.45);
+            launch = dir;
         }
 
-        player.setVelocity(push);
+        player.setVelocity(launch);
 
         long now = System.currentTimeMillis();
         Long lastWarn = lastWarningMs.get(player.getUniqueId());
@@ -257,19 +285,25 @@ public final class SeamBoundaryEngine implements Listener {
             lastWarningMs.put(player.getUniqueId(), now);
             player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 1.0f, 0.6f);
 
-            String neighbor = probe.nearSeam() ? probe.neighborShardId() : null;
-            String reason;
+            String neighbor = explicitTargetShard;
+            if (neighbor == null && probe.nearSeam()) {
+                neighbor = probe.neighborShardId();
+            }
+            if (neighbor == null) {
+                neighbor = plugin.getGridManager().resolveRegionShard(safeFrom);
+            }
 
+            String reason;
             if (isCombatTagged(player.getUniqueId())) {
                 reason = "ᴄᴏᴍʙᴀᴛ ᴛᴀɢɢᴇᴅ — sʜᴀʀᴅ ʙᴏʀᴅᴇʀ ʟᴏᴄᴋᴇᴅ";
-            } else if (neighbor != null && plugin.getGridManager().isMaintenance(neighbor)) {
-                reason = GlotianCorePlugin.toSmallCaps("Neighbor Shard Under Maintenance");
+            } else if (neighbor != null && !neighbor.equalsIgnoreCase(plugin.getShardId())
+                    && plugin.getGridManager().isMaintenance(neighbor)) {
+                reason = MSG_MAINTENANCE;
             } else {
                 reason = GlotianCorePlugin.toSmallCaps("Neighbor Shard Offline Or Full");
             }
 
-            player.sendActionBar(plugin.parseMiniMessage("<#FF2222>✖ " + reason));
-            player.sendMessage(plugin.parseMiniMessage("<#FF2222>" + reason));
+            player.sendActionBar(plugin.parseMiniMessage("<#FF2222>" + reason));
         }
     }
 
