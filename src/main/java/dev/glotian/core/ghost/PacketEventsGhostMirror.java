@@ -29,7 +29,6 @@ import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.EventHandler;
@@ -55,9 +54,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.logging.Level;
 
 public final class PacketEventsGhostMirror implements Listener {
+
+    private static final int PROTOCOL_AVATAR_METADATA_CHANGE = 773; // MC 1.21.9+ (1.21.11 - 26.5+)
 
     public record GhostPacket(
             String action,
@@ -109,8 +109,6 @@ public final class PacketEventsGhostMirror implements Listener {
     private final ConcurrentHashMap<UUID, RemoteGhost> remoteGhosts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, LocalPlayerCache> localCaches = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, ScheduledTask> localPlayerPollTasks = new ConcurrentHashMap<>();
-
-    
     private final Set<UUID> activeBorderViewers = ConcurrentHashMap.newKeySet();
 
     private double ghostRange;
@@ -130,7 +128,6 @@ public final class PacketEventsGhostMirror implements Listener {
             attachPlayerSampler(online);
         }
 
-        
         this.cleanupTask = Bukkit.getAsyncScheduler().runAtFixedRate(
                 plugin,
                 task -> expireStaleGhosts(),
@@ -253,7 +250,6 @@ public final class PacketEventsGhostMirror implements Listener {
         LocalPlayerCache cache = new LocalPlayerCache();
         localCaches.put(uuid, cache);
 
-    
         ScheduledTask task = player.getScheduler().runAtFixedRate(plugin, scheduled -> {
             if (!player.isOnline()) {
                 return;
@@ -271,7 +267,6 @@ public final class PacketEventsGhostMirror implements Listener {
 
             boolean wasActive = activeBorderViewers.add(uuid);
 
-            
             byte flags = 0;
             if (player.isSneaking()) flags |= 0x02;
             if (player.isSprinting()) flags |= 0x08;
@@ -294,7 +289,6 @@ public final class PacketEventsGhostMirror implements Listener {
             };
             int currentEquipHash = Arrays.hashCode(equipArr);
 
-            
             if (!wasActive) {
                 String texVal = null;
                 String texSig = null;
@@ -337,7 +331,6 @@ public final class PacketEventsGhostMirror implements Listener {
                 return;
             }
 
-            
             if (currentEquipHash != cache.lastEquipHash) {
                 cache.lastEquipHash = currentEquipHash;
                 String equipBase64 = Base64.getEncoder().encodeToString(ItemStack.serializeItemsAsBytes(equipArr));
@@ -357,7 +350,6 @@ public final class PacketEventsGhostMirror implements Listener {
                 plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(equipPkt));
             }
 
-            
             if (flags != cache.lastFlags || pose.ordinal() != cache.lastPoseOrdinal) {
                 cache.lastFlags = flags;
                 cache.lastPoseOrdinal = pose.ordinal();
@@ -378,7 +370,6 @@ public final class PacketEventsGhostMirror implements Listener {
                 plugin.publishRedis(GlotianCorePlugin.PUBSUB_GHOSTS, plugin.getGson().toJson(metaPkt));
             }
 
-            
             if (loc.getX() != cache.lastX || loc.getY() != cache.lastY || loc.getZ() != cache.lastZ
                     || loc.getYaw() != cache.lastYaw || loc.getPitch() != cache.lastPitch) {
 
@@ -428,6 +419,9 @@ public final class PacketEventsGhostMirror implements Listener {
     }
 
     public void handleIncomingGhostPacket(String json) {
+        if (!plugin.isPacketEventsReady()) {
+            return;
+        }
         final GhostPacket incoming;
         try {
             incoming = plugin.getGson().fromJson(json, GhostPacket.class);
@@ -446,7 +440,6 @@ public final class PacketEventsGhostMirror implements Listener {
             return;
         }
 
-        
         if (Bukkit.getPlayer(entityUuid) != null) {
             RemoteGhost existing = remoteGhosts.remove(entityUuid);
             if (existing != null) {
@@ -472,11 +465,13 @@ public final class PacketEventsGhostMirror implements Listener {
             return existing;
         });
 
-        
         dispatchToBorderViewers(ghost, incoming);
     }
 
     private void dispatchToBorderViewers(RemoteGhost ghost, GhostPacket p) {
+        if (!plugin.isPacketEventsReady()) {
+            return;
+        }
         var pm = PacketEvents.getAPI().getPlayerManager();
 
         for (UUID viewerUuid : activeBorderViewers) {
@@ -530,6 +525,9 @@ public final class PacketEventsGhostMirror implements Listener {
     }
 
     private void sendSpawnPackets(Player viewer, RemoteGhost ghost, GhostPacket s) {
+        if (!plugin.isPacketEventsReady()) {
+            return;
+        }
         var pm = PacketEvents.getAPI().getPlayerManager();
         boolean isPlayer = "PLAYER".equals(s.entityKind());
 
@@ -580,19 +578,46 @@ public final class PacketEventsGhostMirror implements Listener {
     }
 
     private void sendMetadataOnly(Player viewer, RemoteGhost ghost, byte flags, int poseOrdinal) {
+        if (!plugin.isPacketEventsReady()) {
+            return;
+        }
         EntityPose[] poses = EntityPose.values();
         EntityPose pose = (poseOrdinal >= 0 && poseOrdinal < poses.length) ? poses[poseOrdinal] : EntityPose.STANDING;
+
+        int skinPartsIndex = resolveViewerProtocol(viewer) >= PROTOCOL_AVATAR_METADATA_CHANGE ? 16 : 17;
 
         List<EntityData> metadata = List.of(
                 new EntityData(0, EntityDataTypes.BYTE, flags),
                 new EntityData(6, EntityDataTypes.ENTITY_POSE, pose),
-                new EntityData(17, EntityDataTypes.BYTE, (byte) 0x7F)
+                new EntityData(skinPartsIndex, EntityDataTypes.BYTE, (byte) 0x7F)
         );
         PacketEvents.getAPI().getPlayerManager().sendPacket(viewer, new WrapperPlayServerEntityMetadata(ghost.syntheticEntityId, metadata));
     }
 
+    private int resolveViewerProtocol(Player viewer) {
+        var api = PacketEvents.getAPI();
+        if (api == null) {
+            return 769;
+        }
+        try {
+            var clientVer = api.getPlayerManager().getClientVersion(viewer);
+            if (clientVer != null && clientVer.getProtocolVersion() > 0) {
+                return clientVer.getProtocolVersion();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            var serverVer = api.getServerManager().getVersion();
+            if (serverVer != null && serverVer.getProtocolVersion() > 0) {
+                return serverVer.getProtocolVersion();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 769;
+    }
+
     private void sendEquipmentOnly(Player viewer, RemoteGhost ghost, String equipmentBase64) {
-        if (equipmentBase64 == null || equipmentBase64.isEmpty()) {
+        if (!plugin.isPacketEventsReady() || equipmentBase64 == null || equipmentBase64.isEmpty()) {
             return;
         }
         try {
@@ -617,6 +642,9 @@ public final class PacketEventsGhostMirror implements Listener {
     }
 
     private void sendDestroyPackets(Player viewer, RemoteGhost ghost, boolean removePlayerInfo) {
+        if (!plugin.isPacketEventsReady()) {
+            return;
+        }
         var pm = PacketEvents.getAPI().getPlayerManager();
         pm.sendPacket(viewer, new WrapperPlayServerDestroyEntities(ghost.syntheticEntityId));
         if (removePlayerInfo) {
