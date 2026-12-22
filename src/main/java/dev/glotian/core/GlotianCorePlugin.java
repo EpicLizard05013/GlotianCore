@@ -10,6 +10,7 @@ import dev.glotian.core.seam.SeamPacketInterceptor;
 import dev.glotian.core.social.ClusterSocialAndCommands;
 import dev.glotian.core.transfer.AtomicTransferEngine;
 import dev.glotian.core.transfer.PlayerStateSerializer;
+import dev.glotian.core.update.UpdateChecker;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.api.StatefulRedisConnection;
@@ -68,6 +69,7 @@ public final class GlotianCorePlugin extends JavaPlugin {
     private BorderBlockMirror borderBlockMirror;
     private PacketEventsGhostMirror packetEventsGhostMirror;
     private ClusterSocialAndCommands clusterSocialAndCommands;
+    private UpdateChecker updateChecker;
 
     @Override
     public void onEnable() {
@@ -103,11 +105,18 @@ public final class GlotianCorePlugin extends JavaPlugin {
 
         subscribePubSubChannels();
 
+        this.updateChecker = new UpdateChecker(this);
+        getServer().getPluginManager().registerEvents(updateChecker, this);
+        this.updateChecker.start();
+
         getLogger().info("GlotianCore enabled on shard '" + shardId + "' with Folia packet interception.");
     }
 
     @Override
     public void onDisable() {
+        if (updateChecker != null) {
+            updateChecker.shutdown();
+        }
         if (seamPacketInterceptor != null) {
             seamPacketInterceptor.unregister();
         }
@@ -325,6 +334,10 @@ public final class GlotianCorePlugin extends JavaPlugin {
 
     public PacketEventsGhostMirror getPacketEventsGhostMirror() {
         return packetEventsGhostMirror;
+    }
+
+    public UpdateChecker getUpdateChecker() {
+        return updateChecker;
     }
 
     public ClusterSocialAndCommands getClusterSocialAndCommands() {
