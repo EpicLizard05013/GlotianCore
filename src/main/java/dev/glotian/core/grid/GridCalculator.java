@@ -1,5 +1,6 @@
 package dev.glotian.core.grid;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -11,16 +12,17 @@ public final class GridCalculator {
     private GridCalculator() {
     }
 
-    public static List<Box> plusLayout(double size) {
-        double h = size / 2.0;
-        double f = h * 3.0;
-        return List.of(
-                new Box("shard-1", -h, h, -f, -h),
-                new Box("shard-2", -f, -h, -h, h),
-                new Box("shard-3", -h, h, -h, h),
-                new Box("shard-4", h, f, -h, h),
-                new Box("shard-5", -h, h, h, f)
-        );
+    public static List<Box> squareLayout(double size, int across) {
+        double edge = -size * across / 2.0;
+        List<Box> boxes = new ArrayList<>(across * across);
+        for (int row = 0; row < across; row++) {
+            for (int column = 0; column < across; column++) {
+                double minX = edge + column * size;
+                double minZ = edge + row * size;
+                boxes.add(new Box("shard-" + (row * across + column + 1), minX, minX + size, minZ, minZ + size));
+            }
+        }
+        return boxes;
     }
 
     public static String toYaml(List<Box> boxes, double netherRatio) {
