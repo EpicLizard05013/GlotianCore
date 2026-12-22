@@ -38,24 +38,23 @@ seam:
   particle-red: "#FF2222"
   container-lock-distance: 4.0
 
-# 25,000 x 25,000 Multi-Dimension Spatial Grid
-# Overworld & End use 1:1 coordinates; Nether uses 1:8 scaled coordinates.
-# Seams sit cleanly at +/-12500 (Overworld/End) and +/-1562.5 (Nether).
+#        [          shard-1          ]
+#        [shard-2][shard-3][shard-4]
 grid:
   auto-scale-nether: true
   nether-ratio: 8.0
   worlds:
     world:
       shard-1:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-2:
-        minX: 12500.0
+        minX: -37500.0
         maxX: 37500.0
         minZ: -12500.0
         maxZ: 12500.0
+      shard-2:
+        minX: -37500.0
+        maxX: -12500.0
+        minZ: 12500.0
+        maxZ: 37500.0
       shard-3:
         minX: -12500.0
         maxX: 12500.0
@@ -68,15 +67,15 @@ grid:
         maxZ: 37500.0
     world_nether:
       shard-1:
-        minX: -1562.5
-        maxX: 1562.5
-        minZ: -1562.5
-        maxZ: 1562.5
-      shard-2:
-        minX: 1562.5
+        minX: -4687.5
         maxX: 4687.5
         minZ: -1562.5
         maxZ: 1562.5
+      shard-2:
+        minX: -4687.5
+        maxX: -1562.5
+        minZ: 1562.5
+        maxZ: 4687.5
       shard-3:
         minX: -1562.5
         maxX: 1562.5
@@ -89,15 +88,15 @@ grid:
         maxZ: 4687.5
     world_the_end:
       shard-1:
-        minX: -12500.0
-        maxX: 12500.0
-        minZ: -12500.0
-        maxZ: 12500.0
-      shard-2:
-        minX: 12500.0
+        minX: -37500.0
         maxX: 37500.0
         minZ: -12500.0
         maxZ: 12500.0
+      shard-2:
+        minX: -37500.0
+        maxX: -12500.0
+        minZ: 12500.0
+        maxZ: 37500.0
       shard-3:
         minX: -12500.0
         maxX: 12500.0
@@ -108,3 +107,9 @@ grid:
         maxX: 37500.0
         minZ: 12500.0
         maxZ: 37500.0
+
+update-checker:
+  enabled: true
+  interval-hours: 6
+  # true = ignore alpha and beta versions
+  release-only: false
