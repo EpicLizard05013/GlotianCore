@@ -1,6 +1,7 @@
 package dev.glotian.core.social;
 
 import dev.glotian.core.GlotianCorePlugin;
+import dev.glotian.core.grid.GridCalculator;
 import dev.glotian.core.grid.GridManager;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.Bukkit;
@@ -12,6 +13,10 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -95,6 +100,16 @@ public final class ClusterSocialAndCommands implements Listener {
                     return true;
                 }
 
+                if (sub.equals("calc")) {
+                    runCalculator(sender, label, args);
+                    return true;
+                }
+
+                if (sub.equals("where")) {
+                    runWhere(sender, label, args);
+                    return true;
+                }
+
                 if (sub.equals("test")) {
                     String targetShard = (args.length > 1) ? args[1].toLowerCase(Locale.ROOT) : plugin.getShardId().toLowerCase(Locale.ROOT);
                     runDiagnosticTest(sender, targetShard);
@@ -119,16 +134,95 @@ public final class ClusterSocialAndCommands implements Listener {
                             + "<gray>• <white>/" + label + " maintenance <shard> <gray>— Lock/unlock shard for maintenance\n"
                             + "<gray>• <white>/" + label + " test <shard> <gray>— Test Redis link & heartbeat\n"
                             + "<gray>• <white>/" + label + " debug <gray>— Toggle live boundary actionbar HUD\n"
-                            + "<gray>• <white>/" + label + " update <gray>— Check Modrinth for a new version"
+                            + "<gray>• <white>/" + label + " update <gray>— Check Modrinth for a new version\n"
+                            + "<gray>• <white>/" + label + " calc <size> [across] <gray>— Work out the coords for a grid\n"
+                            + "<gray>• <white>/" + label + " where [x z] <gray>— Which shard owns a spot"
             ));
             return true;
         }));
     }
 
+    private void runCalculator(CommandSender sender, String label, String[] args) {
+        double size = args.length > 1 ? parseNumber(args[1]) : Double.NaN;
+        double wanted = args.length > 2 ? parseNumber(args[2]) : 3;
+        if (!(size >= 500 && size <= 1_000_000) || !(wanted >= 3 && wanted <= 15 && wanted % 2 == 1)) {
+            sender.sendMessage(plugin.parseMiniMessage("<#FF2222>Usage: /" + label + " calc <size> [across] <gray>(size = width of one shard, across = 3, 5, 7 ... 15)"));
+            return;
+        }
+
+        int across = (int) wanted;
+        List<GridCalculator.Box> boxes = GridCalculator.squareLayout(size, across);
+        double total = size * across;
+        StringBuilder text = new StringBuilder(String.format(Locale.ROOT,
+                "<#00FF55>%d x %d grid, %d shards of %.0f blocks\n<gray>Map: %.0f to %.0f on X and Z\n<gray>Spawn shard: <white>shard-%d\n<gray>World border width: <white>%.0f",
+                across, across, boxes.size(), size, -total / 2, total / 2, (boxes.size() + 1) / 2, total));
+        if (across == 3) {
+            for (GridCalculator.Box box : boxes) {
+                text.append(String.format(Locale.ROOT, "\n<white>%s <gray>X %.0f to %.0f, Z %.0f to %.0f",
+                        box.shardId(), box.minX(), box.maxX(), box.minZ(), box.maxZ()));
+            }
+        }
+        text.append(String.format(Locale.ROOT, "\n<yellow>Test a border: /tp %.0f ~ 0", size / 2 - 20));
+        sender.sendMessage(plugin.parseMiniMessage(text.toString()));
+
+        String yaml = GridCalculator.toYaml(boxes, plugin.getConfig().getDouble("grid.nether-ratio", 8.0));
+        Path file = plugin.getDataFolder().toPath().resolve("grid-generated.yml");
+        Bukkit.getAsyncScheduler().runNow(plugin, task -> {
+            try {
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, yaml);
+                sender.sendMessage(plugin.parseMiniMessage("<#00FF55>Saved grid-generated.yml <gray>— paste it over the grid section of config.yml on every shard."));
+            } catch (IOException ex) {
+                sender.sendMessage(plugin.parseMiniMessage("<#FF2222>Could not save grid-generated.yml: " + ex.getMessage()));
+            }
+        });
+    }
+
+    private void runWhere(CommandSender sender, String label, String[] args) {
+        String world = "world";
+        double x = Double.NaN;
+        double z = Double.NaN;
+        if (sender instanceof Player player) {
+            Location location = player.getLocation();
+            world = location.getWorld().getName();
+            x = location.getX();
+            z = location.getZ();
+        }
+        if (args.length >= 3) {
+            x = parseNumber(args[1]);
+            z = parseNumber(args[2]);
+        }
+        if (!Double.isFinite(x) || !Double.isFinite(z)) {
+            sender.sendMessage(plugin.parseMiniMessage("<#FF2222>Usage: /" + label + " where <x> <z>"));
+            return;
+        }
+        String owner = plugin.getGridManager().getRegionAt(world, x, z)
+                .map(GridManager.GridRegion::shardId)
+                .orElse("no shard");
+        sender.sendMessage(plugin.parseMiniMessage(String.format(Locale.ROOT,
+                "<gray>X %.0f, Z %.0f in %s belongs to <#00FF55>%s", x, z, world, owner)));
+    }
+
+    private static double parseNumber(String text) {
+        try {
+            return Double.parseDouble(text);
+        } catch (NumberFormatException ex) {
+            return Double.NaN;
+        }
+    }
+
     private void sendShardList(CommandSender sender) {
         GridManager grid = plugin.getGridManager();
         StringBuilder text = new StringBuilder("<#00FF55>" + GlotianCorePlugin.toSmallCaps("Shards"));
-        for (String id : grid.getConfiguredShardIds().stream().sorted().toList()) {
+        List<String> ids = grid.getConfiguredShardIds().stream()
+                .sorted(Comparator.comparingInt(String::length).thenComparing(Comparator.naturalOrder()))
+                .toList();
+        int hidden = 0;
+        for (String id : ids) {
+            if (ids.size() > 12 && !grid.isShardOnline(id) && !grid.isMaintenance(id)) {
+                hidden++;
+                continue;
+            }
             GridManager.ShardHeartbeat status = grid.getShardStatuses().get(id);
             String state;
             if (grid.isMaintenance(id)) {
@@ -142,6 +236,9 @@ public final class ClusterSocialAndCommands implements Listener {
             if (id.equalsIgnoreCase(plugin.getShardId())) {
                 text.append(" <aqua>← you");
             }
+        }
+        if (hidden > 0) {
+            text.append("\n<gray>+ ").append(hidden).append(" offline shards");
         }
         sender.sendMessage(plugin.parseMiniMessage(text.toString()));
     }
