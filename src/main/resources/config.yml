@@ -42,40 +42,65 @@ seam:
   wool-wall: true
   wool-distance-blocks: 8.0
 
+# ==============================================================================
+# Cross-Shard & Folia-Safe /rtp + /rtpqueue Settings
+# ==============================================================================
 rtp:
   enabled: true
   cooldown-seconds: 150
   countdown-seconds: 5
-  duel-countdown-seconds: 10
+  queue-countdown-seconds: 10
   max-attempts: 40
-  cross-shard: true
-  settings-file: "plugins/Data/settings.txt"
-  bounds:
+  allow-cross-shard: true
+  dimensions:
     overworld:
-      min: -18500.0
-      max: 18500.0
+      world: "world"
+      minX: -18500.0
+      maxX: 18500.0
+      minY: -64
+      maxY: 320
+      minZ: -18500.0
+      maxZ: 18500.0
     nether:
-      min: -1500.0
-      max: 1500.0
+      world: "world_nether"
+      minX: -1500.0
+      maxX: 1500.0
+      minY: 35
+      maxY: 90
+      minZ: -1500.0
+      maxZ: 1500.0
     end:
-      min: -1250.0
-      max: 1250.0
+      world: "world_the_end"
+      minX: -1250.0
+      maxX: 1250.0
+      minY: 40
+      maxY: 128
+      minZ: -1250.0
+      maxZ: 1250.0
 
+# ==============================================================================
+# Cross-Shard /home, /sethome, /delhome Settings
+# Stored in plugins/GlotianCore/Data/home.txt (plus Redis sync across shards)
+# ==============================================================================
 homes:
   enabled: true
   countdown-seconds: 5
   default-max: 3
-  sync-legacy-file: true
-  legacy-file: "plugins/Data/home.txt"
+  storage-file: "Data/home.txt"
 
+# ==============================================================================
+# Cross-Shard /tpa, /tpahere, /tpaccept, /tpadeny, /lastlocation Settings
+# Stored in plugins/GlotianCore/Data/tpa.txt
+# ==============================================================================
 tpa:
   enabled: true
   countdown-seconds: 5
   expire-seconds: 30
   auto-open-menu: true
-  settings-file: "plugins/Data/settings.txt"
-  sync-legacy-file: true
-  legacy-file: "plugins/Data/tpa.txt"
+  storage-file: "Data/tpa.txt"
+
+# External File settings.txt path for sword/jukebox/tpa_mode/tpahere_mode
+settings-bridge-file: "plugins/dATA/settings.txt"
 
 # [1][2][3]
 # [4][5][6]
